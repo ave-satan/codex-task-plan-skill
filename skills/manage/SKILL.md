@@ -36,7 +36,7 @@ Do not create a plan merely to answer a question, inspect one file, or perform a
 
 ## Chat language
 
-When the user has activated the pohuy skill in this chat, plan titles, step titles, and step notes may follow its selected language level. These private chat-facing plan fields are conversation text, not public documentation or source code. Keep actions, outcomes, and blockers clear; preserve technical identifiers verbatim and follow the skill's safety and targeting boundaries. Do not activate pohuy merely to write a plan. Public artifacts, code, commits, and PRs retain their existing language rules.
+Plan titles, step titles, and step notes may follow the active conversation style. Keep actions, outcomes, and blockers clear. Preserve technical identifiers verbatim. Follow the applicable language rules for public artifacts, code, commits, and PRs.
 
 ## Parallel execution
 

@@ -1,9 +1,11 @@
 {
   "mcpServers": {
     "codex_task_plan": {
-      "command": "/Users/Mr.Sergei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node",
-      "args": ["/Users/Mr.Sergei/plugins/task-plan/server.mjs"],
-      "cwd": "/Users/Mr.Sergei/plugins/task-plan",
+      "command": "node",
+      "args": [
+        "server.mjs"
+      ],
+      "cwd": ".",
       "enabled": true,
       "default_tools_approval_mode": "approve",
       "startup_timeout_sec": 10,
