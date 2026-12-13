@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Task Plan</title>
+  <title></title>
   <style>
     :root {
       color-scheme: dark;
@@ -195,7 +195,7 @@
       observer?.observe(head);
       return row;
     }
-    function updateRow(row, step) {
+    function updateRow(row, step, showAgentIcons) {
       const statuses = ['completed', 'in_progress', 'pending', 'waiting_for_user', 'blocked', 'skipped'];
       const status = statuses.includes(step.status) ? step.status : 'pending';
       row.node.className = `step ${status}`;
@@ -239,7 +239,7 @@
         if (measured) row.progress.setAttribute('aria-valuenow', String(Math.max(0, Math.min(100, step.progress))));
         else row.progress.removeAttribute('aria-valuenow');
       } else { row.progress?.remove(); row.progress = null; row.progressFill = null; }
-      const agents = Array.isArray(step.agents) ? step.agents : [];
+      const agents = showAgentIcons && Array.isArray(step.agents) ? step.agents : [];
       const agentSignature = JSON.stringify(agents);
       if (agentSignature !== row.agentSignature) {
         row.agents?.remove(); row.agents = null;
@@ -271,7 +271,8 @@
       if (!payload || payload.panel !== true) return;
       $('app').hidden = payload.retired === true;
       document.documentElement.dataset.retired = String(payload.retired === true);
-      const signature = JSON.stringify({ thread_id: payload.thread_id, plan: payload.plan, message: payload.message ?? '' });
+      const showAgentIcons = payload.settings?.showAgentIcons !== false;
+      const signature = JSON.stringify({ thread_id: payload.thread_id, plan: payload.plan, showAgentIcons, message: payload.message ?? '' });
       if (signature === renderedSignature) return;
       renderedSignature = signature;
       const sequence = ++renderSequence;
@@ -307,7 +308,7 @@
           liveKeys.add(key);
           let row = rows.get(key);
           if (!row) { row = makeRow(key); rows.set(key, row); }
-          updateRow(row, step);
+          updateRow(row, step, showAgentIcons);
           const expected = $('steps').children[index];
           if (expected !== row.node) $('steps').insertBefore(row.node, expected ?? null);
         }

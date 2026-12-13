@@ -23,6 +23,8 @@ let panelHasShownPlan = false;
 let panelCloseRequested = false;
 let panelArchiveAck = null;
 let panelFrozen = false;
+let panelTabEmoji = '';
+let panelTabIcon;
 const panelIsInline = () => panelApp?.getHostContext()?.displayMode === 'inline';
 // A mounted active view must receive completion even while it is offscreen.
 const panelCanRefresh = () => !document.hidden || panelLatest?.plan?.status === 'active';
@@ -37,16 +39,48 @@ const panelStableValue = value => {
   );
   return value;
 };
+const panelUpdateTabLabel = () => {
+  const plan = !panelArchive && panelApp?.getHostContext()?.displayMode === 'fullscreen' ? panelLatest?.plan : null;
+  const title = typeof plan?.title === 'string' ? plan.title.trim() : '';
+  if (document.title !== title) document.title = title;
+
+  const emoji = typeof plan?.emoji === 'string' ? plan.emoji : '';
+  if (emoji === panelTabEmoji) return;
+  panelTabEmoji = emoji;
+  panelTabIcon?.remove();
+  panelTabIcon = null;
+  if (!emoji) return;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.font = '52px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(emoji, 32, 32, 62);
+    const icon = document.createElement('link');
+    icon.rel = 'icon';
+    icon.type = 'image/png';
+    icon.setAttribute('sizes', '64x64');
+    icon.href = canvas.toDataURL();
+    document.head.append(icon);
+    panelTabIcon = icon;
+  } catch { /* The host can keep its default icon when the preview cannot be generated. */ }
+};
 const panelPublish = value => {
   if (panelDisposed) return;
   const signature = JSON.stringify(panelStableValue({
     thread_id: value.thread_id,
     plan: value.plan,
+    showAgentIcons: value.settings?.showAgentIcons !== false,
     message: value.message ?? '', retired: value.retired === true,
   }));
   panelLatest = value;
   if (signature === panelLatestSignature) return;
   panelLatestSignature = signature;
+  panelUpdateTabLabel();
   for (const listener of panelListeners) listener(value);
 };
 const panelClear = (message, thread = null) => panelPublish({
@@ -271,7 +305,7 @@ try {
   if (window.parent === window) {
     panelClear('Открой панель из чата Codex');
   } else {
-    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.2.1' }, {}, { autoResize: true });
+    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.2.2' }, {}, { autoResize: true });
     // Register all host notifications before the initialization handshake.
     panelApp.ontoolresult = result => {
       const envelope = result.structuredContent;
@@ -280,7 +314,10 @@ try {
         panelPublish(envelope);
       }
     };
-    panelApp.onhostcontextchanged = () => { if (!panelArchive) void panelRefresh(); };
+    panelApp.onhostcontextchanged = () => {
+      panelUpdateTabLabel();
+      if (!panelArchive) void panelRefresh();
+    };
     panelApp.onteardown = async () => { panelDispose(); await panelRelease(); return {}; };
     panelApp.onerror = () => {
       if (panelConnected && !panelDisposed) panelUnavailable();

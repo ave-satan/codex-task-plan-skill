@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --disable-warning=ExperimentalWarning \"$PLUGIN_ROOT/hooks/subagent-lifecycle.mjs\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --disable-warning=ExperimentalWarning \"$PLUGIN_ROOT/hooks/subagent-lifecycle.mjs\"",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

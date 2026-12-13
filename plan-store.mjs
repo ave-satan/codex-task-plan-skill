@@ -5,11 +5,11 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 
 // Outside the versioned plugin cache. Each MCP process shares this database.
-export function openPlanStore() {
+export function openPlanStore({ busyTimeout = 10_000 } = {}) {
   const path = process.env.TASK_PLAN_DB ?? join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'task-plan', 'plans.sqlite');
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA busy_timeout=10000;');
+  db.exec(`PRAGMA busy_timeout=${busyTimeout};`);
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > 1) throw new Error(`Unsupported task plan storage version: ${version}`);
   db.exec('CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, data TEXT NOT NULL); PRAGMA user_version=1;');
@@ -33,6 +33,16 @@ export function openPlanStore() {
   let queue = Promise.resolve();
   db.exec('CREATE TABLE IF NOT EXISTS panel_receipts (thread_id TEXT NOT NULL, instance_id TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(thread_id, instance_id))');
   db.exec('CREATE TABLE IF NOT EXISTS panel_presence (thread_id TEXT PRIMARY KEY, instance_id TEXT, seen_at INTEGER NOT NULL DEFAULT 0, opening_until INTEGER NOT NULL DEFAULT 0)');
+  db.exec(`CREATE TABLE IF NOT EXISTS subagent_runs (
+    thread_id TEXT NOT NULL, agent_id TEXT NOT NULL, turn_id TEXT,
+    stopped INTEGER NOT NULL DEFAULT 0, plan_id TEXT, step_id TEXT, expires_at INTEGER NOT NULL,
+    PRIMARY KEY(thread_id, agent_id)
+  ); CREATE INDEX IF NOT EXISTS subagent_runs_plan ON subagent_runs(plan_id)`);
+  const pruneSubagentRuns = () => {
+    db.prepare(`DELETE FROM subagent_runs WHERE (plan_id IS NULL AND expires_at <= ?)
+      OR (plan_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plans WHERE id=subagent_runs.plan_id))`)
+      .run(Date.now());
+  };
   const pruneCompleted = () => {
     const roots = db.prepare(`SELECT id,data FROM plans
       WHERE json_extract(data,'$.parentPlanId') IS NULL
@@ -67,6 +77,7 @@ export function openPlanStore() {
       db.exec('BEGIN IMMEDIATE');
       try {
         if (pruneCompleted()) db.exec("UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+        pruneSubagentRuns();
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     } catch (error) { console.error('Task Plan cleanup failed:', error.message); }
@@ -84,6 +95,47 @@ export function openPlanStore() {
   };
   return {
     panelPresence: chatPresence,
+    bindSubagentRun(threadId, agentId, planId, stepId) {
+      db.prepare(`INSERT INTO subagent_runs(thread_id,agent_id,plan_id,step_id,expires_at) VALUES(?,?,?,?,0)
+        ON CONFLICT(thread_id,agent_id) DO UPDATE SET plan_id=excluded.plan_id,step_id=excluded.step_id
+        WHERE subagent_runs.plan_id IS NULL AND expires_at > ?`).run(threadId, agentId, planId, stepId, Date.now());
+    },
+    stoppedSubagents(planId) {
+      return db.prepare('SELECT step_id,agent_id FROM subagent_runs WHERE plan_id=? AND stopped=1').all(planId);
+    },
+    recordSubagentLifecycle(threadId, agentId, turnId, event) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        pruneSubagentRuns();
+        if (event === 'SubagentStart') {
+          // Keep the initial turn. A later stop for this same worker can refer
+          // to a different assignment after the main agent sends more work.
+          const expiresAt = Date.now() + 60 * 60 * 1000;
+          db.prepare(`INSERT INTO subagent_runs(thread_id,agent_id,turn_id,expires_at) VALUES(?,?,?,?)
+            ON CONFLICT(thread_id,agent_id) DO UPDATE SET turn_id=excluded.turn_id
+            WHERE subagent_runs.turn_id IS NULL`).run(threadId, agentId, turnId, expiresAt);
+        } else if (event === 'SubagentStop') {
+          const run = db.prepare(`UPDATE subagent_runs SET stopped=1
+            WHERE thread_id=? AND agent_id=? AND turn_id=? AND stopped=0 RETURNING plan_id`)
+            .get(threadId, agentId, turnId);
+          if (run?.plan_id) db.exec("UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    getPanelSettings() {
+      const row = db.prepare('SELECT value FROM store_meta WHERE key=?').get('panel_show_agent_icons');
+      return { showAgentIcons: row?.value !== 'false' };
+    },
+    setShowAgentIcons(showAgentIcons) {
+      // Called in the same store transaction that orders panel snapshots.
+      db.prepare('INSERT INTO store_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run('panel_show_agent_icons', String(showAgentIcons));
+      db.exec("UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+    },
     claimPanelOpen(threadId) {
       const current = presence(threadId);
       if (current.active || current.opening) return { ...current, should_open: false };

@@ -19,7 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const categoryIcons = Object.fromEntries(await Promise.all(workCategories.map(async ({ id, label }) => [
   id, { label, src: `data:image/png;base64,${(await readFile(join(root, "assets", "agent-icons", `${id}.png`))).toString("base64")}` },
 ])));
-const panelUri = "ui://codex-task-plan/chat-panel-v11.html";
+const panelUri = "ui://codex-task-plan/chat-panel-v12.html";
 const archiveUri = "ui://codex-task-plan/completed.html";
 const plans = new Map();
 const store = openPlanStore();
@@ -56,6 +56,7 @@ const statuses = ["pending", "in_progress", "waiting_for_user", "completed", "bl
 const agentSchema = z.object({
   name: z.string().min(1).max(80),
   status: z.enum(["working", "completed"]).optional().describe("Assignment state, maintained by the main agent. Set completed when this subagent finishes; its icon stays still. Omitted means working for legacy entries."),
+  agent_id: z.string().min(1).max(128).optional().describe("Exact native agent_id returned by spawn_agent for a fresh subagent. Keep it on updates to the same assignment. Omit for a reused worker or when the ID is unknown. A matching Codex hook can complete the icon."),
   category: z.enum(workCategoryIds).optional().describe(
     "Choose by the current assignment's primary deliverable, not the agent name or a workflow calling all outputs reviews, without an extra model call. Creating alternatives or arbitrating architecture is architecture; gathering evidence is research; critiquing an existing proposal is review. "
     + workCategories.map(({ id, task }) => `${id}: ${task}`).join("; ")
@@ -108,6 +109,7 @@ function snapshot(plan) {
   const finished = plan.steps.filter((step) =>
     step.status === "completed" || step.status === "skipped"
   ).length;
+  const stoppedSubagents = plan.status === "active" ? store.stoppedSubagents(plan.id) : [];
   return {
     id: plan.id,
     goal: rootPlan.goalLink ? {
@@ -131,6 +133,9 @@ function snapshot(plan) {
       const { childPlanIds, ...publicStep } = step;
       return {
         ...publicStep,
+        agents: step.agents.map(agent => stoppedSubagents.some(run =>
+          run.step_id === step.id && run.agent_id === agent.agent_id
+        ) ? { ...agent, status: "completed" } : agent),
         childPlans: childPlanIds
           .map((planId) => plans.get(planId))
           .filter(Boolean)
@@ -224,9 +229,12 @@ function propagatePlanProgress(plan) {
   syncLinkedStep(parent, step);
 }
 
+const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
+const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.2.1", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.2.2", title: "Task Plan" },
   {
+    capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
       "Create one plan only for substantial decomposed work. Represent actual dependencies and independently deliverable branches. For large tasks, delegate ready independent branches early by default when tools and the user's scope allow it, and continue useful main-agent work while they run. Sequential execution of a large task needs a concrete dependency, write-conflict, tool, or user constraint; reassess as work becomes ready. Keep its returned plan_id with the task context and accept a known plan_id from another conversation when explicitly requested. Revise the existing plan when scope changes instead of replacing it. Only one ordinary main-agent step may be in progress; assigned subagent steps may run alongside it. Additional concurrent steps require assigned agents, linked subplans, or a concise parallel_activity describing real background work. Attach the names of currently working subagents to their steps. " +
       "Call ensure_task_plan_panel after goal binding. If it returns should_open=true, use its token to show the plan inline. Tabs open only on user action. When pohuy is active in this chat, plan titles, step titles, and notes may use its selected level as private conversation text. Keep them clear, preserve technical identifiers and the skill's safety boundaries, and do not activate pohuy automatically or extend this exception to public artifacts, code, commits, or PRs. Do not publish another card automatically at completion. Use publish_completed_task_plan only when the user explicitly asks to save a final card. Never show another chat's plan as a fallback.",
@@ -459,6 +467,14 @@ registerAppTool(
     const plan = requirePlan(planId);
     const step = plan.steps.find((item) => item.id === stepId);
     if (!step) throw new Error(`Task plan step not found: ${stepId}`);
+    const threadId = planThreadId(plan, plans);
+    if (threadId && (status === "in_progress" || step.childPlanIds.length)) {
+      for (const agent of agents ?? []) {
+        if (agent.agent_id && agent.status !== "completed") {
+          store.bindSubagentRun(threadId, agent.agent_id, planId, stepId);
+        }
+      }
+    }
     if (step.childPlanIds.length) {
       if (parallelActivity !== undefined) {
         throw new Error("parallel_activity is unnecessary for a step driven by linked subplans");
@@ -546,7 +562,7 @@ function chatPanelResult(extra) {
   const threadId = hostThreadId(extra);
   const plan = latestChatPlan(plans, threadId);
   return {
-    structuredContent: { panel: true, thread_id: threadId,
+    structuredContent: { panel: true, thread_id: threadId, settings: store.getPanelSettings(),
       plan: plan ? { ...snapshot(plan), emoji: planEmoji(plan.id) } : null,
       ...(!threadId ? { message: 'Codex не передал ID этого чата. Открой Task Plan через меню панелей чата.' } : {}),
     },
@@ -554,6 +570,38 @@ function chatPanelResult(extra) {
   };
 }
 const panelReadAnnotations = { readOnlyHint: true, openWorldHint: false, destructiveHint: false, idempotentHint: true };
+server.registerTool(settingsCapability.readTool, {
+  title: 'Настройки Task Plan',
+  inputSchema: z.strictObject({}),
+  outputSchema: z.object({
+    schema: z.object({ type: z.literal('object'), properties: z.object({
+      showAgentIcons: z.object({ type: z.literal('boolean'), title: z.string() }),
+    }) }),
+    values: panelSettingsValues,
+  }),
+  annotations: panelReadAnnotations,
+  _meta: { ui: { visibility: ['app'] } },
+}, () => ({
+  content: [],
+  structuredContent: {
+    schema: { type: 'object', properties: {
+      showAgentIcons: { type: 'boolean', title: 'Показывать иконки субагентов' },
+    } },
+    values: store.getPanelSettings(),
+  },
+}));
+server.registerTool(settingsCapability.updateTool, {
+  title: 'Изменить настройки Task Plan',
+  inputSchema: z.strictObject({ set: panelSettingsValues }),
+  outputSchema: z.object({ values: panelSettingsValues }),
+  annotations: { ...panelReadAnnotations, readOnlyHint: false },
+  _meta: { ui: { visibility: ['app'] } },
+}, ({ set: values }) => store.run(plans, () => {
+  if (store.getPanelSettings().showAgentIcons !== values.showAgentIcons) {
+    store.setShowAgentIcons(values.showAgentIcons);
+  }
+  return { content: [], structuredContent: { values } };
+}, { scopeThreadId: null }));
 registerAppTool(server, 'ensure_task_plan_panel', {
   title: 'Reuse active Task Plan', description: 'Always call this before opening Task Plan. Never renders UI. If active/opening, reuse the existing panel. Only when should_open=true call open_task_plan_panel with the returned open_token.',
   inputSchema: {}, annotations: panelReadAnnotations,
@@ -635,7 +683,8 @@ registerAppTool(server, 'publish_completed_task_plan', {
     throw new Error('Only a completed root plan of this chat can be published.');
   }
   return {
-    structuredContent: { panel: true, thread_id: threadId, plan: { ...snapshot(plan), emoji: planEmoji(plan.id) } },
+    structuredContent: { panel: true, thread_id: threadId, settings: store.getPanelSettings(),
+      plan: { ...snapshot(plan), emoji: planEmoji(plan.id) } },
     content: [{ type: 'text', text: 'Итог плана сохранён в диалоге.' }],
   };
 });
@@ -670,14 +719,14 @@ registerAppResource(server, 'Task Plan — completed', archiveUri,
   { description: 'Immutable final plan rendered from the conversation tool result.' }, async () => ({
     contents: [{ uri: archiveUri, mimeType: RESOURCE_MIME_TYPE, text: await panelHtml(true),
       _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },
-        'openai/ui': { availableDisplayModes: ['inline'] }, 'openai/widgetMinFrameHeight': 0 } }],
+        'openai/ui': { availableDisplayModes: ['inline'], preferredDisplayMode: 'inline' }, 'openai/widgetMinFrameHeight': 0 } }],
   }));
 // Keep the previous resource resolvable for live cards saved in chat history.
-for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
+for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
   registerAppResource(server, 'Task Plan — current chat', uri,
     { description: 'Live Task Plan panel scoped to its host conversation.' }, async () => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE,
       text: await panelHtml(), _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },
-        'openai/ui': { availableDisplayModes: ['fullscreen', 'inline'] }, 'openai/widgetMinFrameHeight': 0 },
+        'openai/ui': { availableDisplayModes: ['fullscreen', 'inline'], preferredDisplayMode: 'inline' }, 'openai/widgetMinFrameHeight': 0 },
     }] }));
 }
 

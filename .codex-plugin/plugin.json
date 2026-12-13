@@ -1,11 +1,12 @@
 {
   "name": "task-plan",
-  "version": "0.2.1+codex.20261130portable1",
+  "version": "0.2.2",
   "description": "Live task plans inline in the conversation, with a separate tab on click and a matching static Codex goal.",
   "author": {
     "name": "Local developer"
   },
   "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Task Plan",
     "shortDescription": "План в диалоге, отдельная вкладка по клику.",
