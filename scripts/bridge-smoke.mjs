@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = (await readFile(new URL('../panel-bridge.js', import.meta.url), 'utf8'))
   .replace('__TASK_PLAN_ARCHIVE__', 'false').replace('__PANEL_APP_CLASS__', 'FixtureApp');
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-async function mount(mode) {
+async function mount(mode, delayed = false) {
   const thread = randomUUID(), id = randomUUID();
   let current = { panel: true, thread_id: thread, plan: { id, revision: 1, status: 'active', steps: [] },
     storeVersion: { generation: randomUUID(), revision: 1 } };
@@ -15,7 +15,7 @@ async function mount(mode) {
   class FixtureApp {
     constructor() { app = this; }
     getHostContext() { return { displayMode: mode }; }
-    async connect() {}
+    async connect() { if (!delayed) this.ontoolresult({ structuredContent: structuredClone(current) }); }
     async callServerTool(request) {
       calls.push(request);
       return request.name === 'get_chat_task_plan'
@@ -39,6 +39,7 @@ async function mount(mode) {
   await flush();
   return {
     calls, states, timers, app, events, document,
+    opening: structuredClone(current),
     get closed() { return closed; },
     setPlan(plan) { current = { ...current, plan, storeVersion: { ...current.storeVersion, revision: current.storeVersion.revision + 1 } }; },
     async tick() {
@@ -48,7 +49,21 @@ async function mount(mode) {
   };
 }
 for (const mode of ['inline', 'fullscreen']) {
+  const late = await mount(mode, true);
+  await late.app.onhostcontextchanged();
+  await late.tick();
+  assert.ok(!late.calls.some(c => c.name === 'get_chat_task_plan'), 'No claim before opening result');
+  late.setPlan({ ...late.opening.plan, status: 'completed', revision: 2 });
+  late.app.ontoolresult({ structuredContent: late.opening });
+  await flush();
+  assert.equal(late.calls.find(c => c.name === 'get_chat_task_plan').arguments.plan_id, late.opening.plan.id);
+  assert.equal(late.states.at(-1).plan.status, 'completed');
+
   const view = await mount(mode);
+  const original = view.states.at(-1);
+  assert.equal(view.calls.find(c => c.name === 'get_chat_task_plan').arguments.plan_id, original.plan.id);
+  view.app.ontoolresult({ structuredContent: { ...original, plan: { ...original.plan, id: randomUUID(), status: 'completed' } } });
+  assert.equal(view.states.at(-1).plan.id, original.plan.id);
   view.document.hidden = true;
   view.events.get('visibilitychange')();
   assert.ok(view.timers.size > 0, 'An offscreen active view still receives completion');
@@ -57,6 +72,7 @@ for (const mode of ['inline', 'fullscreen']) {
   const completed = { ...view.states.at(-1).plan, status: 'completed', revision: 2, finished: 2, total: 2 };
   view.setPlan(completed);
   await view.tick();
+  assert.equal(view.calls.filter(c => c.name === 'get_chat_task_plan').at(-1).arguments.plan_id, original.plan.id);
   assert.equal(view.states.at(-1).plan.status, 'completed');
   assert.equal(view.closed, 0, 'Completion does not close the tab');
   assert.equal(view.timers.size, 0, 'Completed views no longer poll live storage');

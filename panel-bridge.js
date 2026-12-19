@@ -6,10 +6,10 @@ let panelApp;
 let panelLatest;
 let panelLatestSignature = '';
 let panelExpectedThread = null;
+let panelPlanId = null;
 let panelIdentityViolation = false;
 let panelVersion = null;
-let panelLastAcceptedRead = 0;
-let panelReadSequence = 0;
+let panelOpeningReceived = false;
 let panelReadInFlight = null;
 let panelReadAbort = null;
 let panelRefreshWanted = false;
@@ -103,12 +103,9 @@ const panelRequestClose = async () => {
   } catch { /* Fall back to the standard MCP Apps teardown request. */ }
   try { await panelApp.requestTeardown(); } catch { /* The host owns the tab. */ }
 };
-const panelAccept = (envelope, source, sequence = 0) => {
+const panelAccept = envelope => {
   if (panelDisposed || panelFrozen || !envelope || envelope.panel !== true) return;
   if (panelIdentityViolation) return;
-  // Cached opening-tool notifications may predate this mounted panel. Bind
-  // and paint from a fresh read that carries the current host chat metadata.
-  if (source === 'notification' && panelLastAcceptedRead === 0) return;
   const thread = panelUUID(envelope.thread_id) ? envelope.thread_id.toLowerCase() : null;
   if (!thread) {
     panelClear(typeof envelope.message === 'string' ? envelope.message : 'Не удалось определить текущий чат');
@@ -121,6 +118,7 @@ const panelAccept = (envelope, source, sequence = 0) => {
     return;
   }
   panelExpectedThread ??= thread;
+  if (panelPlanId && envelope.plan && envelope.plan.id !== panelPlanId) return;
   if (envelope.panel_duplicate === true) {
     panelIdentityViolation = true;
     clearTimeout(panelTimer);
@@ -138,14 +136,10 @@ const panelAccept = (envelope, source, sequence = 0) => {
     if (version.generation === panelVersion.generation) {
       if (version.revision < panelVersion.revision) return;
     } else {
-      // Notifications can arrive after a newer read, including after a DB
-      // reset. Only the latest read can establish a new generation.
-      if (source !== 'read' || sequence < panelLastAcceptedRead
-          || panelRetiredGenerations.has(version.generation)) return;
+      if (panelRetiredGenerations.has(version.generation)) return;
       panelRetiredGenerations.add(panelVersion.generation);
     }
   }
-  if (source === 'read') panelLastAcceptedRead = Math.max(panelLastAcceptedRead, sequence);
   if (panelLatest?.storeVersion?.generation === version.generation
       && panelLatest.plan?.id === envelope.plan?.id
       && envelope.plan && envelope.plan.revision < panelLatest.plan.revision) return;
@@ -156,12 +150,11 @@ const panelAccept = (envelope, source, sequence = 0) => {
     panelClear('Не удалось обновить план', thread);
     return;
   }
-  if (source === 'read' && !panelIsInline() && panelLatest?.plan
-      && panelLatest.plan.id !== envelope.plan?.id) {
+  if (!envelope.plan && !panelIsInline() && (panelHasShownPlan || panelPlanId)) {
     void panelRequestClose();
     return;
   }
-  if (source === 'read' && !envelope.plan && panelIsInline()) {
+  if (!envelope.plan && panelIsInline()) {
     panelPublish({ ...envelope, thread_id: thread, retired: true });
     // A zero-height document can leave the host at its previous iframe height.
     // Report a positive collapsed size explicitly, after the retired DOM paints.
@@ -172,8 +165,11 @@ const panelAccept = (envelope, source, sequence = 0) => {
     panelDispose();
     return;
   }
+  if (envelope.plan) {
+    panelPlanId = envelope.plan.id;
+    panelHasShownPlan = true;
+  }
   panelPublish({ ...envelope, thread_id: thread });
-  if (envelope.plan) panelHasShownPlan = true;
   if (envelope.plan?.status === 'completed') {
     // The mounted view owns its final snapshot. Cleanup and subsequent plans
     // must not replace it or close its tab; a remount may legitimately be empty.
@@ -182,9 +178,6 @@ const panelAccept = (envelope, source, sequence = 0) => {
     panelRefreshWanted = false;
     void panelRelease();
   }
-  // Only a fresh, valid read can confirm that a previously displayed plan
-  // expired or was cancelled. Errors and an initially empty panel stay open.
-  else if (source === 'read' && !envelope.plan && panelHasShownPlan && !panelIsInline()) void panelRequestClose();
 };
 const panelSchedule = () => {
   clearTimeout(panelTimer);
@@ -194,24 +187,25 @@ const panelSchedule = () => {
 };
 const panelRefresh = () => {
   clearTimeout(panelTimer);
-  if (panelDisposed || panelFrozen || panelIdentityViolation || !panelConnected || !panelCanRefresh()) return Promise.resolve();
+  if (!panelOpeningReceived || panelDisposed || panelFrozen || panelIdentityViolation || !panelConnected || !panelCanRefresh()) return Promise.resolve();
   if (panelReadInFlight) {
     panelRefreshWanted = true;
     return panelReadInFlight;
   }
-  const sequence = ++panelReadSequence;
   const snapshotAtStart = panelLatest;
   panelReadAbort = new AbortController();
   panelReadInFlight = Promise.resolve().then(async () => {
     try {
-      const result = await panelApp.callServerTool({ name: 'get_chat_task_plan', arguments: { instance_id: panelInstanceId, tab: !panelIsInline() } },
+      const result = await panelApp.callServerTool({ name: 'get_chat_task_plan', arguments: {
+        instance_id: panelInstanceId, tab: !panelIsInline(), ...(panelPlanId ? { plan_id: panelPlanId } : {}),
+      } },
         { signal: panelReadAbort.signal, timeout: 8000 });
       if (panelDisposed) return;
       if (result.isError || result.structuredContent?.panel !== true) {
         if (panelLatest === snapshotAtStart) panelUnavailable();
         return;
       }
-      panelAccept(result.structuredContent, 'read', sequence);
+      panelAccept(result.structuredContent);
       document.documentElement.dataset.panelSync = 'connected';
     } catch {
       if (!panelDisposed) {
@@ -305,12 +299,19 @@ try {
   if (window.parent === window) {
     panelClear('Открой панель из чата Codex');
   } else {
-    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.2.2' }, {}, { autoResize: true });
+    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.2.3' }, {}, { autoResize: true });
     // Register all host notifications before the initialization handshake.
     panelApp.ontoolresult = result => {
       const envelope = result.structuredContent;
-      if (!panelArchive) panelAccept(envelope, 'notification');
-      else if (envelope?.panel === true && panelUUID(envelope.thread_id) && envelope.plan?.status === 'completed') {
+      if (!panelArchive) {
+        // connect() can finish before the opening result. Never lease the
+        // latest plan until this card's own identity is known.
+        if (panelOpeningReceived || envelope?.panel !== true) return;
+        if (envelope.plan !== null && !panelUUID(envelope.plan?.id)) return;
+        panelOpeningReceived = true;
+        panelPlanId = envelope.plan?.id ?? null;
+        if (panelConnected) void panelRefresh();
+      } else if (envelope?.panel === true && panelUUID(envelope.thread_id) && envelope.plan?.status === 'completed') {
         panelPublish(envelope);
       }
     };

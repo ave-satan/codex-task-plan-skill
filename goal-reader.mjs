@@ -26,7 +26,7 @@ export function syncGoalLink(link, observation) {
     if (!goal || goal.id !== link.goalId) {
       return { ...link, state: "detached", status: null, availability: "available" };
     }
-  } else if (!goal || goal.objective !== link.expectedObjective) {
+  } else if (!goal || goal.status === "complete" || goal.objective !== link.expectedObjective) {
     return { ...link, availability: "available", state: "waiting", status: null };
   }
   if (!["active", "paused", "blocked", "usage_limited", "budget_limited", "complete"].includes(goal.status)) {

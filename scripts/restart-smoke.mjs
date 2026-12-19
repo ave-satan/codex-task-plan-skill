@@ -19,7 +19,7 @@ async function connect() {
   await client.connect(transport); clients.push(client); return {client,transport};
 }
 async function call(client,name,args) {
-  const result=await client.callTool({name,arguments:args});
+  const result=await client.callTool({name,arguments:args,_meta:{thread_id:thread}});
   assert.ok(!result.isError,JSON.stringify(result)); return result;
 }
 try {
@@ -57,7 +57,7 @@ try {
   const parent=(await call(d.client,'get_task_plan',{plan_id:id})).structuredContent.plan;
   assert.equal(parent.steps[3].status,'completed');assert.equal(parent.steps[3].childPlans[0].id,child);
   const revision=parent.revision;
-  const rejected=await d.client.callTool({name:'revise_task_plan',arguments:{plan_id:id,remove_step_ids:['step-1']}});
+  const rejected=await d.client.callTool({name:'revise_task_plan',_meta:{thread_id:thread},arguments:{plan_id:id,remove_step_ids:['step-1']}});
   assert.equal(rejected.isError,true);
   assert.equal((await call(d.client,'get_task_plan',{plan_id:id})).structuredContent.plan.revision,revision);
   await call(d.client,'cancel_task_plan',{plan_id:id});await d.client.close();

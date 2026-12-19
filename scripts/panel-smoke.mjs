@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -85,6 +86,39 @@ try {
   assert.equal(reservation.should_open, true, 'A tab cannot suppress an inline card');
   await call('get_chat_task_plan', { instance_id: tabOnly, tab: true }, separateChat);
   await call('open_task_plan_panel', { open_token: reservation.open_token }, separateChat);
+  const switchChat = randomUUID();
+  const open = () => call('ensure_task_plan_panel', {}, switchChat);
+  const create = title => call('create_task_plan', { title, steps: ['One', 'Two'] }, switchChat);
+  const poll = (instance_id, plan_id, tab = false) =>
+    call('get_chat_task_plan', { instance_id, plan_id, tab }, switchChat);
+  const first = await create('First');
+  const moving = randomUUID(), otherCard = randomUUID();
+  await poll(moving, first.plan_id);
+  await poll(moving, first.plan_id, true);
+  assert.equal((await open()).should_open, true, 'A transferred instance leaves no stale lease');
+  assert.equal((await poll(otherCard, first.plan_id)).plan.id, first.plan_id);
+  assert.equal((await poll(moving, first.plan_id)).panel_duplicate, true);
+  assert.equal((await poll(randomUUID(), first.plan_id, true)).panel_duplicate, true);
+  for (const step_id of ['step-1', 'step-2']) {
+    await call('update_task_plan_step', {plan_id:first.plan_id, step_id, status:'completed'}, switchChat, writer);
+  }
+  const second = await create('Second');
+  const nextOpen = await open();
+  assert.equal(nextOpen.should_open, true, 'Previous mounted card cannot suppress another plan');
+  for (const [id, tab] of [[moving, true], [otherCard, false]]) {
+    const final = await poll(id, first.plan_id, tab);
+    assert.equal(final.plan.id, first.plan_id);
+    assert.equal(final.plan.status, 'completed');
+    await call('release_task_plan_panel', {instance_id:id}, switchChat);
+  }
+  assert.equal((await poll(randomUUID(), b.plan_id)).plan, null, 'Pinned lookup respects chat ownership');
+  assert.equal((await call('open_task_plan_panel', {open_token:nextOpen.open_token}, switchChat)).plan.id, second.plan_id);
+  const fresh = await create('Third');
+  const obsolete = await open();
+  assert.ok(obsolete.open_token);
+  await create('Fourth');
+  assert.equal((await raw('open_task_plan_panel', {open_token:obsolete.open_token}, switchChat)).isError, true);
+  assert.equal((await poll(randomUUID(), fresh.plan_id)).plan, null, 'Do not revive superseded active work');
   const raceChat = randomUUID();
   const racers = await Promise.all([raw('ensure_task_plan_panel', {}, raceChat), raw('ensure_task_plan_panel', {}, raceChat, writer)]);
   assert.equal(racers.filter(result => result.structuredContent.should_open).length, 1, 'Concurrent openers must emit exactly one UI resource');
@@ -105,8 +139,33 @@ try {
     ['revise_task_plan', { title: 'Foreign rename' }],
     ['cancel_task_plan', {}],
   ]) {
-    assert.equal((await raw(name, { plan_id: a.plan_id, ...args }, chatB)).isError, true);
+    for (const identity of [chatB, null]) {
+      assert.equal((await raw(name, { plan_id: a.plan_id, ...args }, identity)).isError, true, name);
+    }
   }
+
+  assert.equal((await raw('create_task_plan', { title: 'No host', steps: ['A','B'],
+    parent_plan_id: a.plan_id, parent_step_id: 'step-1', thread_id: chatA }, null)).isError, true);
+
+  const hookChat = randomUUID(), agent_id = randomUUID();
+  const hook = (hook_event_name, turn_id = 'turn-1') => {
+    const result = spawnSync(process.execPath, [join(root, 'hooks/subagent-lifecycle.mjs')], {
+      env: { ...process.env, TASK_PLAN_DB: database },
+      input: JSON.stringify({ hook_event_name, turn_id, agent_id, session_id: hookChat }),
+    });
+    assert.equal(result.status, 0);
+  };
+  const tracked = await call('create_task_plan', { title: 'Hook', steps: ['Worker','Main'] }, hookChat);
+  const work = { plan_id: tracked.plan_id, status: 'in_progress' };
+  hook('SubagentStart');
+  await call('update_task_plan_step', { ...work, step_id: 'step-1', agents: [{name:'worker', agent_id, status:'working'}] }, hookChat);
+  hook('SubagentStop', 'wrong-turn');
+  assert.equal((await read(hookChat)).plan.steps[0].agents[0].status, 'working');
+  hook('SubagentStop');
+  assert.equal((await read(hookChat)).plan.steps[0].agents[0].status, 'completed');
+  assert.equal((await raw('update_task_plan_step', { ...work, step_id:'step-2' }, hookChat)).isError, true);
+  await call('update_task_plan_step', { ...work, step_id:'step-1', status:'completed' }, hookChat);
+  await call('update_task_plan_step', { ...work, step_id:'step-2' }, hookChat);
 
   const before = await read(chatA);
   assert.deepEqual((await read(chatA)).storeVersion, before.storeVersion, 'Repeated reads must not advance the snapshot version');
@@ -204,4 +263,4 @@ try {
   console.log(JSON.stringify({ passed: true, fixture, checks: ['host-derived chat isolation', 'unknown and conflicting chat identities', 'external writer visibility',
     'linked subplans', 'latest-plan selection and expiry', 'legacy ownership and restart persistence', 'chat-scoped receipts',
     'active and concurrent opener reuse', 'instance ownership and release', 'inline by default, tab on click', 'no companion or repeated inline cards'] }, null, 2));
-} finally { await Promise.allSettled([client.close(), writer.close()]); }
+} finally { await Promise.allSettled([client.close(), writer.close()]); await rm(fixture, { recursive: true, force: true }); }

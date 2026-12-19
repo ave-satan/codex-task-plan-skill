@@ -19,7 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const categoryIcons = Object.fromEntries(await Promise.all(workCategories.map(async ({ id, label }) => [
   id, { label, src: `data:image/png;base64,${(await readFile(join(root, "assets", "agent-icons", `${id}.png`))).toString("base64")}` },
 ])));
-const panelUri = "ui://codex-task-plan/chat-panel-v12.html";
+const panelUri = "ui://codex-task-plan/chat-panel-v13.html";
 const archiveUri = "ui://codex-task-plan/completed.html";
 const plans = new Map();
 const store = openPlanStore();
@@ -31,7 +31,7 @@ function registerAppTool(server, name, config, handler) {
       const thread = hostThreadId(extra);
       const owner = planThreadId(plan, plans);
       if ((!thread && (extra?._meta?.thread_id !== undefined || extra?._meta?.threadId !== undefined))
-          || (thread && owner && thread !== owner)) {
+          || (owner && thread !== owner)) {
         throw new Error('Cannot change a plan belonging to another chat.');
       }
       while (plan) {
@@ -46,6 +46,8 @@ function registerAppTool(server, name, config, handler) {
     }
     return handler(...args);
   }, {
+    // A mounted view can collect its own final snapshot during retention.
+    finalPlanId: ['get_chat_task_plan', 'ack_task_plan_panel'].includes(name) ? args[0].plan_id : null,
     stampSnapshot: ['open_task_plan_panel', 'render_task_plan_panel', 'get_chat_task_plan'].includes(name),
     ...(['ensure_task_plan_panel', 'open_task_plan_panel', 'render_task_plan_panel', 'get_chat_task_plan', 'release_task_plan_panel', 'ack_task_plan_panel', 'get_task_plan_panel_status'].includes(name)
       ? { scopeThreadId: hostThreadId(args[1]) } : {}),
@@ -82,18 +84,25 @@ function planProgress(plan) {
   );
 }
 
-function isMainAgentForegroundStep(step) {
+function effectiveAgents(step, stopped) {
+  return step.agents.map(agent => stopped.some(run =>
+    run.step_id === step.id && run.agent_id === agent.agent_id
+  ) ? { ...agent, status: "completed" } : agent);
+}
+
+function isMainAgentForegroundStep(step, stopped) {
   return step.status === "in_progress"
-    && !step.agents.some(agent => agent.status !== "completed")
+    && !effectiveAgents(step, stopped).some(agent => agent.status !== "completed")
     && !step.parallelActivity
     && step.childPlanIds.length === 0;
 }
 
 function assertValidParallelWork(plan, proposedStep) {
-  const foregroundSteps = plan.steps.filter((step) =>
-    isMainAgentForegroundStep(step.id === proposedStep.id ? proposedStep : step)
-  );
-  if (foregroundSteps.length > 1) {
+  // Several workers may stop together. Always allow reconciliation.
+  if (proposedStep.status !== "in_progress") return;
+  const stopped = store.stoppedSubagents(plan.id);
+  if (isMainAgentForegroundStep(proposedStep, stopped) && plan.steps.some(step =>
+    step.id !== proposedStep.id && isMainAgentForegroundStep(step, stopped))) {
     throw new Error(
       "Only one main-agent step may be in progress. Use agents, linked subplans, or parallel_activity for genuine concurrent work.",
     );
@@ -133,9 +142,7 @@ function snapshot(plan) {
       const { childPlanIds, ...publicStep } = step;
       return {
         ...publicStep,
-        agents: step.agents.map(agent => stoppedSubagents.some(run =>
-          run.step_id === step.id && run.agent_id === agent.agent_id
-        ) ? { ...agent, status: "completed" } : agent),
+        agents: effectiveAgents(step, stoppedSubagents),
         childPlans: childPlanIds
           .map((planId) => plans.get(planId))
           .filter(Boolean)
@@ -232,7 +239,7 @@ function propagatePlanProgress(plan) {
 const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
 const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.2.2", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.2.3", title: "Task Plan" },
   {
     capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
@@ -279,7 +286,7 @@ registerAppTool(
     if (parentPlanId) {
       parent = requirePlan(parentPlanId);
       const owner = planThreadId(parent, plans);
-      if (hostThread && owner && hostThread !== owner) throw new Error('Cannot attach a subplan to another chat.');
+      if (owner && hostThread !== owner) throw new Error('Cannot attach a subplan to another chat.');
       threadId = owner ?? threadId;
       for (let ancestor = parent; ancestor; ancestor = ancestor.parentPlanId ? requirePlan(ancestor.parentPlanId) : null) {
         if (ancestor.status !== "active") throw new Error("Cannot attach a subplan to an inactive plan hierarchy");
@@ -434,7 +441,7 @@ registerAppTool(
   {
     title: "Update task plan step",
     description:
-      "Update one step in the current conversation's plan. Use waiting_for_user only when progress requires a direct user answer, and put the concise question in note. Only one ordinary main-agent step may be in progress. Additional concurrent steps require assigned agents, linked subplans, or parallel_activity describing a real background operation. Use progress only for in-progress work and agents for subagents currently working on this step. A step with linked subplans derives status and progress from them; manual status or progress is ignored while notes and agents remain editable. Completing the final unfinished step completes the plan automatically.",
+      "Update one step in the current conversation's plan. Use waiting_for_user only when progress requires a direct user answer, and put the concise question in note. Only one ordinary main-agent step may be in progress. Additional concurrent steps require assigned agents, linked subplans, or parallel_activity describing a real background operation. Use progress only for in-progress work and agents for subagents currently working on this step. A step with linked subplans derives status and progress from them; after all children stop, explicitly complete or skip a blocked step once cancelled work is resolved. Otherwise only notes and agents are editable. Completing the final unfinished step completes the plan automatically.",
     inputSchema: {
       plan_id: z.string().uuid(),
       step_id: z.string().min(1),
@@ -481,7 +488,20 @@ registerAppTool(
       }
       if (note !== undefined) step.note = note;
       if (agents !== undefined) step.agents = agents;
-      syncLinkedStep(plan, step);
+      // Keep cancelled children as history. Only an explicit resolution may
+      // override a block, and never while a child is still running.
+      if (step.status === "blocked" && ["completed", "skipped"].includes(status)
+          && step.childPlanIds.every(id => ["completed", "cancelled"].includes(requirePlan(id).status))) {
+        step.status = status;
+        step.progress = 100;
+        step.agents = step.agents.map(agent => ({ ...agent, status: "completed" }));
+        touch(plan);
+        propagatePlanProgress(plan);
+      } else if (!["completed", "skipped"].includes(step.status)) {
+        syncLinkedStep(plan, step);
+      } else {
+        touch(plan);
+      }
       return resultFor(plan, `Recalculated ${stepId} from linked subplans.`, {}, stepId, true);
     }
     if (parallelActivity !== undefined && status !== "in_progress") {
@@ -558,9 +578,12 @@ registerAppTool(
   },
 );
 
-function chatPanelResult(extra) {
+function panelScope(threadId, plan = latestChatPlan(plans, threadId)) {
+  return plan ? threadId + ':' + plan.id : threadId;
+}
+
+function chatPanelResult(extra, plan = latestChatPlan(plans, hostThreadId(extra))) {
   const threadId = hostThreadId(extra);
-  const plan = latestChatPlan(plans, threadId);
   return {
     structuredContent: { panel: true, thread_id: threadId, settings: store.getPanelSettings(),
       plan: plan ? { ...snapshot(plan), emoji: planEmoji(plan.id) } : null,
@@ -608,7 +631,7 @@ registerAppTool(server, 'ensure_task_plan_panel', {
   _meta: { ui: { visibility: ['model', 'app'] } },
 }, async (_args, extra) => {
   const threadId = hostThreadId(extra);
-  const state = threadId ? store.claimPanelOpen(threadId) : { active: false, opening: false, should_open: false };
+  const state = threadId ? store.claimPanelOpen(panelScope(threadId)) : { active: false, opening: false, should_open: false };
   return { structuredContent: { thread_id: threadId, ...state }, content: [{ type: 'text', text: state.should_open
     ? 'Call open_task_plan_panel once with the returned open_token.' : state.active ? 'Панель этого чата уже открыта.'
       : state.opening ? 'Панель этого чата уже открывается.' : 'Открой панель через меню этого чата.' }] };
@@ -620,7 +643,7 @@ registerAppTool(server, 'open_task_plan_panel', {
     'openai/ui': { preferredModelDisplayMode: 'inline' } },
 }, async ({ open_token: token }, extra) => {
   const threadId = hostThreadId(extra);
-  if (!threadId || !store.consumePanelOpen(threadId, token)) throw new Error('Call ensure_task_plan_panel first; no new panel is needed or the opening token expired.');
+  if (!threadId || !store.consumePanelOpen(panelScope(threadId), token)) throw new Error('Call ensure_task_plan_panel first; no new panel is needed or the opening token expired.');
   return chatPanelResult(extra);
 });
 registerAppTool(server, 'render_task_plan_panel', {
@@ -631,10 +654,16 @@ registerAppTool(server, 'render_task_plan_panel', {
 }, async (_args, extra) => chatPanelResult(extra));
 registerAppTool(server, 'get_chat_task_plan', {
   description: 'Read only the current host chat\'s plan. Chat identity comes from Codex metadata, never from UI arguments.',
-  inputSchema: { instance_id: z.string().uuid().optional(), tab: z.boolean().optional() }, annotations: panelReadAnnotations, _meta: { ui: { visibility: ['app'] } },
-}, async ({ instance_id: instanceId, tab }, extra) => {
+  inputSchema: { plan_id: z.string().uuid().optional(), instance_id: z.string().uuid().optional(), tab: z.boolean().optional() }, annotations: panelReadAnnotations, _meta: { ui: { visibility: ['app'] } },
+}, async ({ plan_id: planId, instance_id: instanceId, tab }, extra) => {
   const threadId = hostThreadId(extra);
-  if (threadId && instanceId && !store.touchPanel(threadId, instanceId, tab)) {
+  const latest = latestChatPlan(plans, threadId);
+  if (planId && latest?.id !== planId) {
+    const prior = plans.get(planId);
+    return chatPanelResult(extra, prior && !prior.parentPlanId && prior.status === 'completed'
+      && planThreadId(prior, plans) === threadId ? prior : null);
+  }
+  if (threadId && instanceId && !store.touchPanel(panelScope(threadId, latest), instanceId, tab)) {
     return { structuredContent: { panel: true, thread_id: threadId, plan: null, panel_duplicate: true },
       content: [{ type: 'text', text: 'Панель этого чата уже открыта.' }] };
   }
@@ -666,7 +695,7 @@ registerAppTool(server, 'get_task_plan_panel_status', {
   inputSchema: {}, annotations: panelReadAnnotations, _meta: { ui: { visibility: ['app', 'model'] } },
 }, async (_args, extra) => {
   const threadId = hostThreadId(extra);
-  return { structuredContent: { thread_id: threadId, ...(threadId ? store.panelPresence(threadId) : { active: false, opening: false, instance_id: null }),
+  return { structuredContent: { thread_id: threadId, ...(threadId ? store.panelPresence(panelScope(threadId)) : { active: false, opening: false, instance_id: null }),
     receipts: threadId ? store.panelReceipts(threadId) : [] }, content: [] };
 });
 
@@ -722,7 +751,7 @@ registerAppResource(server, 'Task Plan — completed', archiveUri,
         'openai/ui': { availableDisplayModes: ['inline'], preferredDisplayMode: 'inline' }, 'openai/widgetMinFrameHeight': 0 } }],
   }));
 // Keep the previous resource resolvable for live cards saved in chat history.
-for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
+for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v12.html', 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
   registerAppResource(server, 'Task Plan — current chat', uri,
     { description: 'Live Task Plan panel scoped to its host conversation.' }, async () => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE,
       text: await panelHtml(), _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },

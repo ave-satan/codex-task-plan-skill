@@ -325,6 +325,21 @@ try {
     throw new Error("Cancelled subplan did not block its parent step");
   }
 
+  const replacement = await client.callTool({ name: "create_task_plan", arguments: {
+    title: "Replacement", steps: ["One", "Two"], parent_plan_id: blockedParentId, parent_step_id: "step-1",
+  } });
+  for (const step_id of ["step-1", "step-2"]) {
+    const result = await client.callTool({ name: "update_task_plan_step", arguments: {
+      plan_id: replacement.structuredContent.plan_id, step_id, status: "completed",
+    } });
+    if (result.isError) throw new Error(JSON.stringify(result));
+  }
+  const recovered = await callWithSnapshot(client, {name: "update_task_plan_step", arguments: {
+    plan_id: blockedParentId, step_id: "step-1", status: "completed",
+  }});
+  const restored = recovered.structuredContent.plan.steps[0];
+  if (restored.status !== "completed" || restored.childPlans.length !== 2) throw new Error("Cannot resolve cancelled child");
+
   const frozenRoot = await callWithSnapshot(client, {
     name: "create_task_plan", arguments: { title: "Frozen hierarchy", steps: ["Delegate", "Finish"] },
   });

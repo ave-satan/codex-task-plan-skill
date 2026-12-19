@@ -28,11 +28,11 @@ identifiers, completion and expiry, with no transcript or message content.
 Root plans store a chat ID independently of their goal link. Older roots whose
 chat ID exists only in `goalLink.threadId` remain readable. The conversation panel
 uses only the chat ID injected by Codex into MCP request metadata, selects that
-chat's newest root, and never falls back to global plans. A completed root remains
-visible for 30 seconds. The final card renders from its conversation tool result.
-After it acknowledges rendering and the 30-second window expires, the root and its
-descendants are removed. A missing acknowledgement allows retries for one day.
-Cancelled roots and completed roots without a chat binding expire after 30 seconds.
+chat's newest root, and never falls back to global plans. Completed and cancelled roots expire after 30 seconds.
+The next cleanup removes each expired root and its descendants regardless of
+publication or rendering acknowledgements. Mounted cards and tabs keep their
+completed snapshot in memory. An explicitly published final card renders from
+its conversation tool result.
 Older active roots do not reappear when a newer root finishes or is cancelled.
 
 The panel reads through MCP once per second while visible. A persistent store
@@ -47,9 +47,11 @@ returns a one-use token for `open_task_plan_panel`, which renders inline by
 default; this keeps reuse responses
 separate from the client's rendering session cache. A separate app-only menu
 renderer keeps the native **План этого чата** entrypoint. Duplicate mounted
-instances request closure of their own tab. Teardown releases presence; a
-separate leases for the inline card and tab, each with a 15-second expiry, cover interrupted cleanup without treating old render
-receipts as proof that a panel is still open.
+instances request closure of their own tab. Opening tokens and inline/tab
+leases belong to a specific root within the host chat. Switching display modes
+transfers the instance atomically. Teardown releases presence and a 15-second
+expiry covers interrupted cleanup. A mounted view can still collect its own
+completed snapshot during retention even if the chat already has a newer root.
 
 When a fresh valid read confirms that a previously displayed plan has expired, been replaced,
 or been cancelled, the panel requests closure of its own tab. An initially empty

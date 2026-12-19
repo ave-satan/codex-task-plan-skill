@@ -23,7 +23,7 @@ const transport = new StdioClientTransport({
     TASK_PLAN_DB: join(fixture, 'plans.sqlite') }, cwd: root,
 });
 const call = async (name, args) => {
-  const result = await callWithSnapshot(client, { name, arguments: args });
+  const result = await callWithSnapshot(client, { name, arguments: args, ...(name === "create_task_plan" && !args.thread_id ? {} : { _meta: {thread_id: thread} }) });
   assert.ok(!result.isError, JSON.stringify(result));
   return result.structuredContent;
 };
@@ -66,7 +66,9 @@ try {
   assert.equal((await get()).goal.state, "detached");
   assert.equal((await get()).goal.status, null);
   const next = await call("create_task_plan", {title: "Goal fixture", steps: ["Work", "Check"], thread_id: thread});
-  assert.equal(next.plan.goal.state, "linked");
+  assert.equal(next.plan.goal.state, "waiting", "Do not adopt a previous completed goal");
+  db.prepare("UPDATE thread_goals SET goal_id='new', status='active' WHERE thread_id=?").run(thread);
+  assert.equal((await call("get_task_plan", {plan_id: next.plan_id})).plan.goal.state, "linked");
   db.prepare("DELETE FROM thread_goals WHERE thread_id=?").run(thread);
   assert.equal((await call("get_task_plan", {plan_id: next.plan_id})).plan.goal.state, "detached");
   assert.equal(readGoal(thread, join(fixture, "missing.sqlite")).available, false);

@@ -52,6 +52,9 @@ export function openPlanStore({ busyTimeout = 10_000 } = {}) {
       const plan = JSON.parse(row.data);
       const thread = (plan.threadId ?? plan.goalLink?.threadId)?.toLowerCase();
       if (thread) {
+        const scope = thread + ':' + row.id;
+        db.prepare('DELETE FROM panel_presence WHERE thread_id IN (?,?)').run(scope, scope + ':tab');
+        db.prepare('DELETE FROM store_meta WHERE key=?').run('panel_open:' + scope);
         // Keep only the ordering boundary so an older root cannot reappear.
         const key = 'panel_retired_before:' + thread;
         const boundary = { at: plan.createdAt, sequence: plan.createdSequence ?? 0, id: plan.id };
@@ -158,11 +161,14 @@ export function openPlanStore({ busyTimeout = 10_000 } = {}) {
       if (current.active && current.instance_id !== instanceId) return false;
       db.prepare('INSERT INTO panel_presence(thread_id,instance_id,seen_at,opening_until) VALUES(?,?,?,0) ON CONFLICT(thread_id) DO UPDATE SET instance_id=excluded.instance_id,seen_at=excluded.seen_at,opening_until=0')
         .run(key, instanceId, Date.now());
+      db.prepare('DELETE FROM panel_presence WHERE thread_id=? AND instance_id=?')
+        .run(tab ? threadId : threadId + ':tab', instanceId);
       if (!tab) db.prepare('DELETE FROM store_meta WHERE key=?').run('panel_open:' + threadId);
       return true;
     },
     releasePanel(threadId, instanceId) {
-      db.prepare('UPDATE panel_presence SET instance_id=NULL,seen_at=0 WHERE thread_id IN (?,?) AND instance_id=?').run(threadId, threadId + ":tab", instanceId);
+      db.prepare('DELETE FROM panel_presence WHERE (thread_id=? OR thread_id GLOB ?) AND instance_id=?')
+        .run(threadId, threadId + ':*', instanceId);
     },
     nextPlanSequence() {
       const row = db.prepare('SELECT value FROM store_meta WHERE key=?').get('plan_sequence');
@@ -198,8 +204,11 @@ export function openPlanStore({ busyTimeout = 10_000 } = {}) {
                       AND (json_extract(plans.data,'$.createdAt'), coalesce(json_extract(plans.data,'$.createdSequence'),0), plans.id)
                         <= (json_extract(m.value,'$.at'), json_extract(m.value,'$.sequence'), json_extract(m.value,'$.id')))
                   ORDER BY json_extract(data,'$.createdAt') DESC, coalesce(json_extract(data,'$.createdSequence'),0) DESC, id DESC LIMIT 1)
-                UNION ALL SELECT p.id,p.data FROM plans p JOIN selected parent ON json_extract(p.data,'$.parentPlanId') = parent.id
-              ) SELECT id,data FROM selected`).all(options.scopeThreadId, options.scopeThreadId) : []
+                UNION SELECT id,data FROM plans WHERE id=? AND json_extract(data,'$.parentPlanId') IS NULL
+                  AND lower(coalesce(json_extract(data,'$.threadId'),json_extract(data,'$.goalLink.threadId'))) = ?
+                  AND json_extract(data,'$.status') = 'completed'
+                UNION SELECT p.id,p.data FROM plans p JOIN selected parent ON json_extract(p.data,'$.parentPlanId') = parent.id
+              ) SELECT id,data FROM selected`).all(options.scopeThreadId, options.scopeThreadId, options.finalPlanId ?? null, options.scopeThreadId) : []
             : db.prepare('SELECT id,data FROM plans').all();
           for (const row of rows) {
             const plan = JSON.parse(row.data);
