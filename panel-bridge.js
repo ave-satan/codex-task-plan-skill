@@ -70,6 +70,16 @@ const panelUpdateTabLabel = () => {
     panelTabIcon = icon;
   } catch { /* The host can keep its default icon when the preview cannot be generated. */ }
 };
+const panelUpdateHostContext = () => {
+  if (panelDisposed) return;
+  const { theme, displayMode } = panelApp.getHostContext() ?? {};
+  const { dataset } = document.documentElement;
+  if (theme === 'light' || theme === 'dark') dataset.theme = theme;
+  else delete dataset.theme;
+  if (['inline', 'fullscreen', 'pip'].includes(displayMode)) dataset.displayMode = displayMode;
+  else delete dataset.displayMode;
+  panelUpdateTabLabel();
+};
 const panelPublish = value => {
   if (panelDisposed) return;
   const signature = JSON.stringify(panelStableValue({
@@ -301,7 +311,7 @@ try {
   if (window.parent === window) {
     panelClear('Открой панель из чата Codex');
   } else {
-    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.3.0' }, {}, { autoResize: true });
+    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.4.1' }, {}, { autoResize: true });
     // Register all host notifications before the initialization handshake.
     panelApp.ontoolresult = result => {
       const envelope = result.structuredContent;
@@ -325,16 +335,17 @@ try {
       }
     };
     panelApp.onhostcontextchanged = () => {
-      panelUpdateTabLabel();
+      panelUpdateHostContext();
       if (!panelArchive) void panelRefresh();
     };
     panelApp.onteardown = async () => { panelDispose(); await panelRelease(); return {}; };
     panelApp.onerror = () => {
-      if (panelConnected && !panelDisposed) panelUnavailable();
+      if (panelConnected && !panelDisposed && !panelFrozen && !panelIdentityViolation) panelUnavailable();
     };
     await panelApp.connect();
     if (!panelDisposed) {
       panelConnected = !panelArchive;
+      panelUpdateHostContext();
       document.documentElement.dataset.panelEnvironment = 'mcp-app';
       void panelDrainAck();
       void panelRefresh();

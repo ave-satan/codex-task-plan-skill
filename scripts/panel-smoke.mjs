@@ -281,7 +281,7 @@ try {
   cleanupDb.close();
 
   const resource = await client.readResource({ uri: entry._meta.ui.resourceUri });
-  for (const version of ['v9', 'v16', 'v17']) {
+  for (const version of ['v9', 'v16', 'v17', 'v18', 'v19']) {
     const previousLiveResource = await client.readResource({ uri: 'ui://codex-task-plan/chat-panel-' + version + '.html' });
     assert.equal(previousLiveResource.contents[0].text, resource.contents[0].text,
       'Saved live cards must resolve to the current renderer');

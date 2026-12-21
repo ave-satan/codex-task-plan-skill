@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 
 const source = (await readFile(new URL('../panel-bridge.js', import.meta.url), 'utf8'))
-  .replace('__TASK_PLAN_ARCHIVE__', 'false').replace('__PANEL_APP_CLASS__', 'FixtureApp');
+  .replace('__PANEL_APP_CLASS__', 'FixtureApp');
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-async function mount(mode, delayed = false, initial = {}) {
+async function mount(mode, delayed = false, initial = {}, archive = false) {
   const thread = randomUUID(), id = randomUUID();
   let current = { panel: true, thread_id: thread, plan: { id, revision: 1, status: 'active', steps: [] },
     storeVersion: { generation: randomUUID(), revision: 1 }, ...initial };
@@ -14,7 +14,8 @@ async function mount(mode, delayed = false, initial = {}) {
   let app, timerId = 0, closed = 0;
   class FixtureApp {
     constructor() { app = this; }
-    getHostContext() { return { displayMode: mode }; }
+    host = { displayMode: mode, theme: 'dark' };
+    getHostContext() { return this.host; }
     async connect() { if (!delayed) this.ontoolresult({ structuredContent: structuredClone(current) }); }
     async callServerTool(request) {
       calls.push(request);
@@ -30,7 +31,8 @@ async function mount(mode, delayed = false, initial = {}) {
   const context = vm.createContext({ window, document, FixtureApp, crypto: { randomUUID }, Event,
     AbortController, queueMicrotask, requestAnimationFrame: fn => fn(),
     setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id) });
-  await vm.runInContext(`(async () => { ${source}\n})()`, context);
+  const bridge = source.replace('__TASK_PLAN_ARCHIVE__', String(archive));
+  await vm.runInContext(`(async () => { ${bridge}\n})()`, context);
   await flush();
   window.taskPlanPanel.onState(value => {
     states.push(structuredClone(value));
@@ -61,6 +63,11 @@ for (const mode of ['inline', 'fullscreen']) {
 
   const view = await mount(mode);
   const original = view.states.at(-1);
+  view.app.onerror(new Error('Offline'));
+  assert.equal(view.document.documentElement.dataset.panelSync, 'retrying');
+  assert.deepEqual(view.states.at(-1), original, 'Keep the last plan while disconnected');
+  await view.tick();
+  assert.equal(view.document.documentElement.dataset.panelSync, 'connected');
   assert.equal(view.calls.find(c => c.name === 'get_chat_task_plan').arguments.plan_id, original.plan.id);
   view.app.ontoolresult({ structuredContent: { ...original, plan: { ...original.plan, id: randomUUID(), status: 'completed' } } });
   assert.equal(view.states.at(-1).plan.id, original.plan.id);
@@ -110,5 +117,27 @@ for (const state of [{}, { thread_id: null, message: 'Не удалось опр
   assert.equal(empty.states.at(-1).plan, null);
   assert.notEqual(empty.states.at(-1).retired, true);
   assert.ok(!empty.calls.some(call => call.name === 'get_chat_task_plan'), 'An empty explicit card does not claim another plan later');
+  const snapshot = empty.states.at(-1);
+  empty.app.onerror(new Error('Transport disconnected'));
+  assert.deepEqual(empty.states.at(-1), snapshot, 'A frozen empty card keeps its original message');
 }
+const archive = await mount('inline', false, {
+  plan: { id: randomUUID(), status: 'completed', revision: 1, steps: [] },
+}, true);
+for (const view of [await mount('inline', false, { explicit_view: true }), archive, await mount('inline')]) {
+  const { dataset } = view.document.documentElement;
+  assert.equal(dataset.theme, 'dark');
+  assert.equal(dataset.displayMode, 'inline');
+  view.app.host = { theme: 'light', displayMode: 'fullscreen' };
+  view.app.onhostcontextchanged(view.app.host);
+  await flush();
+  assert.equal(dataset.theme, 'light');
+  assert.equal(dataset.displayMode, 'fullscreen');
+  view.app.host = { theme: 'auto', displayMode: 'unknown' };
+  view.app.onhostcontextchanged(view.app.host);
+  await flush();
+  assert.ok(!Object.hasOwn(dataset, 'theme'));
+  assert.ok(!Object.hasOwn(dataset, 'displayMode'));
+}
+assert.deepEqual(archive.calls.map(call => call.name), ['ack_completed_task_plan']);
 console.log('Bridge lifecycle: explicit cards update without leases; completed inline and tab snapshots persist; cancellation still retires live views.');

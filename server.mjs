@@ -19,7 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const categoryIcons = Object.fromEntries(await Promise.all(workCategories.map(async ({ id, label }) => [
   id, { label, src: `data:image/png;base64,${(await readFile(join(root, "assets", "agent-icons", `${id}.png`))).toString("base64")}` },
 ])));
-const panelUri = "ui://codex-task-plan/chat-panel-v18.html";
+const panelUri = "ui://codex-task-plan/chat-panel-v20.html";
 const archiveUri = "ui://codex-task-plan/completed.html";
 const plans = new Map();
 const store = openPlanStore();
@@ -245,7 +245,7 @@ function propagatePlanProgress(plan) {
 const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
 const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.3.0", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.4.1", title: "Task Plan" },
   {
     capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
@@ -760,7 +760,7 @@ registerAppResource(server, 'Task Plan — completed', archiveUri,
         'openai/ui': { availableDisplayModes: ['inline'], preferredDisplayMode: 'inline' }, 'openai/widgetMinFrameHeight': 0 } }],
   }));
 // Keep the previous resource resolvable for live cards saved in chat history.
-for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v17.html', 'ui://codex-task-plan/chat-panel-v16.html', 'ui://codex-task-plan/chat-panel-v15.html', 'ui://codex-task-plan/chat-panel-v14.html', 'ui://codex-task-plan/chat-panel-v13.html', 'ui://codex-task-plan/chat-panel-v12.html', 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
+for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v19.html', 'ui://codex-task-plan/chat-panel-v18.html', 'ui://codex-task-plan/chat-panel-v17.html', 'ui://codex-task-plan/chat-panel-v16.html', 'ui://codex-task-plan/chat-panel-v15.html', 'ui://codex-task-plan/chat-panel-v14.html', 'ui://codex-task-plan/chat-panel-v13.html', 'ui://codex-task-plan/chat-panel-v12.html', 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
   registerAppResource(server, 'Task Plan — current chat', uri,
     { description: 'Live Task Plan panel scoped to its host conversation.' }, async () => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE,
       text: await panelHtml(), _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },
