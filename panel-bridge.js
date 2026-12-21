@@ -311,7 +311,7 @@ try {
   if (window.parent === window) {
     panelClear('Открой панель из чата Codex');
   } else {
-    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.4.1' }, {}, { autoResize: true });
+    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.5.2' }, {}, { autoResize: true });
     // Register all host notifications before the initialization handshake.
     panelApp.ontoolresult = result => {
       const envelope = result.structuredContent;

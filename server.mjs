@@ -19,7 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const categoryIcons = Object.fromEntries(await Promise.all(workCategories.map(async ({ id, label }) => [
   id, { label, src: `data:image/png;base64,${(await readFile(join(root, "assets", "agent-icons", `${id}.png`))).toString("base64")}` },
 ])));
-const panelUri = "ui://codex-task-plan/chat-panel-v20.html";
+const panelUri = "ui://codex-task-plan/chat-panel-v23.html";
 const archiveUri = "ui://codex-task-plan/completed.html";
 const plans = new Map();
 const store = openPlanStore();
@@ -70,20 +70,6 @@ const renamedStepSchema = z.object({
   step_id: z.string().min(1),
   title: z.string().min(1).max(180),
 });
-
-function stepProgress(step) {
-  if (step.status === "completed" || step.status === "skipped") return 100;
-  if (step.status === "in_progress") return step.progress;
-  return 0;
-}
-
-function planProgress(plan) {
-  if (!plan.steps.length) return 0;
-  if (plan.steps.some((step) => stepProgress(step) === null)) return null;
-  return Math.round(
-    plan.steps.reduce((total, step) => total + stepProgress(step), 0) / plan.steps.length,
-  );
-}
 
 function effectiveAgents(step, runs) {
   if (step.status !== "in_progress" || !runs.length) return step.agents;
@@ -137,25 +123,26 @@ function snapshot(plan) {
     createdAt: plan.createdAt,
     updatedAt: plan.updatedAt,
     completedAt: plan.completedAt,
-    progress: planProgress(plan),
     parent: plan.parentPlanId
       ? { plan_id: plan.parentPlanId, step_id: plan.parentStepId }
       : null,
     finished,
     total: plan.steps.length,
     steps: plan.steps.map((step) => {
-      const { childPlanIds, ...publicStep } = step;
       return {
-        ...publicStep,
+        id: step.id,
+        title: step.title,
+        status: step.status,
+        note: step.note,
+        parallelActivity: step.parallelActivity,
         agents: effectiveAgents(step, agentStatuses),
-        childPlans: childPlanIds
+        childPlans: step.childPlanIds
           .map((planId) => plans.get(planId))
           .filter(Boolean)
           .map((child) => ({
             id: child.id,
             title: child.title,
             status: child.status,
-            progress: planProgress(child),
           })),
       };
     }),
@@ -174,7 +161,7 @@ function resultFor(plan, text, extra = {}, stepId = null, compact = false) {
   plan.lastGoalNotice = goalNotice;
   const payload = compact ? {
     plan_id: plan.id, revision: plan.revision, status: plan.status,
-    finished: publicPlan.finished, total: publicPlan.total, progress: publicPlan.progress,
+    finished: publicPlan.finished, total: publicPlan.total,
     ...(stepId ? { step: publicPlan.steps.find(step => step.id === stepId) } : {}),
   } : { plan: publicPlan };
   return {
@@ -207,16 +194,12 @@ function syncLinkedStep(parent, step, visited = new Set()) {
   const children = step.childPlanIds.map((planId) => requirePlan(planId));
   if (!children.length) return;
 
-  step.progress = children.some((child) => planProgress(child) === null) ? null : Math.round(
-    children.reduce((total, child) => total + planProgress(child), 0) / children.length,
-  );
   const allCompleted = children.every((child) => child.status === "completed");
   const allTerminal = children.every((child) =>
     child.status === "completed" || child.status === "cancelled"
   );
   if (allCompleted) {
     step.status = "completed";
-    step.progress = 100;
     step.agents = step.agents.map(agent => ({ ...agent, status: "completed" }));
   } else if (allTerminal) {
     step.status = "blocked";
@@ -234,7 +217,7 @@ function syncLinkedStep(parent, step, visited = new Set()) {
   }
 }
 
-function propagatePlanProgress(plan) {
+function propagatePlanStatus(plan) {
   if (!plan.parentPlanId) return;
   const parent = requirePlan(plan.parentPlanId);
   const step = parent.steps.find((item) => item.id === plan.parentStepId);
@@ -245,7 +228,7 @@ function propagatePlanProgress(plan) {
 const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
 const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.4.1", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.5.2", title: "Task Plan" },
   {
     capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
@@ -260,7 +243,7 @@ registerAppTool(
   {
     title: "Create task plan",
     description:
-      "Create a titled plan for substantial work with multiple meaningful steps. To make it a subplan, provide both parent_plan_id and parent_step_id; its aggregate progress then drives that parent step automatically. Returns a unique plan_id for later updates and rendering.",
+      "Create a titled plan for substantial work with multiple meaningful steps. To make it a subplan, provide both parent_plan_id and parent_step_id; its status then contributes to the parent step status automatically. Returns a unique plan_id for later updates and rendering.",
     inputSchema: {
       title: z.string().min(1).max(120),
       steps: z.array(z.string().min(1).max(180)).min(2).max(12),
@@ -326,7 +309,6 @@ registerAppTool(
         id: `step-${index + 1}`,
         title: stepTitle,
         status: "pending",
-        progress: null,
         note: "",
         agents: [],
         parallelActivity: "",
@@ -348,7 +330,7 @@ registerAppTool(
   {
     title: "Revise task plan",
     description:
-      "Revise an active plan when scope changes without losing state on retained steps. Optionally rename the plan or steps, append new pending steps, remove only pending or skipped leaf steps, and provide the complete remaining step order. Completed plans are read-only: create a new plan for new work. Linked parent progress is recalculated automatically.",
+      "Revise an active plan when scope changes without losing state on retained steps. Optionally rename the plan or steps, append new pending steps, remove only pending or skipped leaf steps, and provide the complete remaining step order. Completed plans are read-only: create a new plan for new work. Linked parent step status is recalculated automatically.",
     inputSchema: {
       plan_id: z.string().uuid(),
       title: z.string().min(1).max(120).optional(),
@@ -426,7 +408,6 @@ registerAppTool(
         id: `step-${plan.nextStepNumber++}`,
         title: stepTitle,
         status: "pending",
-        progress: null,
         note: "",
         agents: [],
         parallelActivity: "",
@@ -436,7 +417,7 @@ registerAppTool(
       return { id: step.id, title: step.title };
     });
     touch(plan);
-    propagatePlanProgress(plan);
+    propagatePlanStatus(plan);
     return resultFor(plan, `Revised task plan ${plan.id}.`, { added_steps: addedSteps }, null, true);
   },
 );
@@ -447,12 +428,11 @@ registerAppTool(
   {
     title: "Update task plan step",
     description:
-      "Update one step in the current conversation's plan. Use waiting_for_user only when progress requires a direct user answer, and put the concise question in note. Only one ordinary main-agent step may be in progress. Additional concurrent steps require assigned agents, linked subplans, or parallel_activity describing a real background operation. Use progress only for in-progress work and agents for subagents currently working on this step. A step with linked subplans derives status and progress from them; after all children stop, explicitly complete or skip a blocked step once cancelled work is resolved. Otherwise only notes and agents are editable. Completing the final unfinished step completes the plan automatically.",
+      "Update one step in the current conversation's plan. Use waiting_for_user only when continuing requires a direct user answer, and put the concise question in note. Only one ordinary main-agent step may be in progress. Additional concurrent steps require assigned agents, linked subplans, or parallel_activity describing a real background operation. Use agents for subagents currently working on this step. A step with linked subplans derives its status from them; after all children stop, explicitly complete or skip a blocked step once cancelled work is resolved. Otherwise only notes and agents are editable. Completing the final unfinished step completes the plan automatically.",
     inputSchema: {
       plan_id: z.string().uuid(),
       step_id: z.string().min(1),
       status: z.enum(statuses),
-      progress: z.number().int().min(0).max(100).nullable().optional().describe("Measured percentage only. null means unknown and shows an indeterminate activity bar. Omit to preserve it during the same step; update note at meaningful checkpoints, never invent percentages."),
       note: z.string().max(240).optional(),
       agents: z.array(agentSchema).max(8).optional(),
       parallel_activity: z.string().max(160).optional().describe("Describe real background work, or pass an empty string to clear it."),
@@ -472,7 +452,6 @@ registerAppTool(
     plan_id: planId,
     step_id: stepId,
     status,
-    progress,
     note,
     agents,
     parallel_activity: parallelActivity,
@@ -491,10 +470,9 @@ registerAppTool(
       if (step.status === "blocked" && ["completed", "skipped"].includes(status)
           && step.childPlanIds.every(id => ["completed", "cancelled"].includes(requirePlan(id).status))) {
         step.status = status;
-        step.progress = 100;
         step.agents = step.agents.map(agent => ({ ...agent, status: "completed" }));
         touch(plan);
-        propagatePlanProgress(plan);
+        propagatePlanStatus(plan);
       } else if (!["completed", "skipped"].includes(step.status)) {
         syncLinkedStep(plan, step);
       } else {
@@ -518,18 +496,13 @@ registerAppTool(
     };
     assertValidParallelWork(plan, proposedStep);
 
-    const previousStatus = step.status;
     step.status = proposedStep.status;
     step.agents = proposedStep.agents;
     step.parallelActivity = proposedStep.parallelActivity;
-    if (status === "completed") step.progress = 100;
-    else if (status === "pending") step.progress = null;
-    else if (progress !== undefined) step.progress = progress;
-    else if (status === "in_progress" && ["pending", "completed", "skipped"].includes(previousStatus)) step.progress = null;
     if (note !== undefined) step.note = note;
     else if (parallelActivity) step.note = parallelActivity;
     touch(plan);
-    propagatePlanProgress(plan);
+    propagatePlanStatus(plan);
     return resultFor(plan, `Updated ${stepId} to ${status}.`, {}, stepId, true);
   },
 );
@@ -792,7 +765,7 @@ registerAppTool(
     plan.status = "cancelled";
     plan.completedAt = new Date().toISOString();
     touch(plan);
-    propagatePlanProgress(plan);
+    propagatePlanStatus(plan);
     return resultFor(plan, `Cancelled task plan ${plan.id}.`, {}, null, true);
   },
 );

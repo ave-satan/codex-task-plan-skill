@@ -27,10 +27,11 @@ try {
   const created=await call(a.client,'create_task_plan',{title:'Persistence fixture',thread_id:thread,steps:Array.from({length:12},(_,i)=>`Step ${i+1}: verify persistent state without losing work`)});
   const id=created.structuredContent.plan_id;
   assert.ok(created.structuredContent.next_action);
-  const args={plan_id:id,step_id:'step-1',status:'in_progress',progress:42,note:'Saved checkpoint',agents:[{name:'tester',category:'testing'}]};
+  const args={plan_id:id,step_id:'step-1',status:'in_progress',note:'Saved checkpoint',agents:[{name:'tester',category:'testing'}]};
   const update=await call(a.client,'update_task_plan_step',args);
   assert.equal(update.structuredContent.plan,undefined);
-  assert.equal(update.structuredContent.step.progress,42);
+  assert.ok(!('progress' in update.structuredContent.step));
+  assert.equal(update.structuredContent.step.note,args.note);
   assert.equal(update.structuredContent.next_action,null);
   goals.prepare('INSERT INTO thread_goals VALUES(?,?,?,?)').run(thread,'fixture-goal','Persistence fixture','active');
   const before=(await call(a.client,'get_task_plan',{plan_id:id})).structuredContent.plan;
@@ -40,6 +41,10 @@ try {
   // Abrupt exit: durable acknowledgement must not depend on graceful shutdown.
   process.kill(a.transport.pid,'SIGKILL');
   await a.client.close();
+  // Simulate a plan persisted by the previous version before recovery.
+  const legacy = new DatabaseSync(join(fixture,'plans.sqlite'));
+  legacy.prepare("UPDATE plans SET data=json_set(data,'$.steps[0].progress',42) WHERE id=?").run(id);
+  legacy.close();
   goals.prepare('UPDATE thread_goals SET objective=?').run('User renamed the same goal');
   const b=await connect(), c=await connect();
   const recovered=(await call(b.client,'get_task_plan',{plan_id:id})).structuredContent;

@@ -7,7 +7,7 @@
   <style>
     :root {
       color-scheme: light dark;
-      --surface: light-dark(#fff, #222224);
+      background: transparent;
       --text: light-dark(#262629, #e2e2e5);
       --muted: light-dark(#555b68, #a4a4ab);
       --border: light-dark(#dedee2, #414147);
@@ -19,7 +19,7 @@
       --rail: 24px;
       --gap: 9px;
       --row-pad: 8px;
-      --line: 20px;
+      --line: 32px;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     :root[data-theme="light"] { color-scheme: light; }
@@ -32,16 +32,15 @@
       overflow: hidden;
       background: transparent;
     }
-    body { margin: 0; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.4; }
+    body { margin: 0; background: transparent; color: var(--text); font-size: 13px; line-height: 1.4; }
     .app { max-width: 760px; margin: auto; padding: 14px 12px 8px; overflow-wrap: anywhere; }
     .header, .step { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); column-gap: var(--gap); }
-    .header { align-items: center; grid-template-columns: var(--rail) minmax(0, 1fr) auto; }
+    .header { align-items: center; grid-template-columns: var(--rail) minmax(0, 1fr) auto; margin-bottom: 8px; }
     .plan-icon { position: relative; display: flex; align-items: center; justify-content: center; }
     .emoji { display: block; font-size: 24px; line-height: 1; }
     .plan-check, .agent-check {
-      position: absolute; right: -2px; bottom: -1px; width: 14px; height: 14px;
-      color: var(--surface); background: var(--green); border-radius: 50%;
-      box-shadow: 0 0 0 1.5px var(--surface); pointer-events: none;
+      position: absolute; right: -3px; bottom: -2px; width: 16px; height: 16px;
+      color: var(--green); pointer-events: none;
     }
     .plan-icon .plan-check, .agent .agent-check { stroke-width: 3; }
     .plan-icon.completing .plan-check { animation: plan-check .42s ease-out; }
@@ -51,8 +50,6 @@
     .app[data-execution-status="blocked"] .execution { color: var(--red); }
     .sync-warning { display: none; }
     html[data-panel-sync="retrying"] .sync-warning { display: block; }
-    .overall { grid-column: 1 / -1; margin: 12px 0 7px; height: 3px; border-radius: 3px; background: var(--border); }
-    .overall-fill { height: 100%; background: var(--green); border-radius: inherit; }
     .step { position: relative; padding-block: var(--row-pad); }
     .step:not(:last-child)::after {
       content: ""; position: absolute; left: calc(var(--rail) / 2 - .5px);
@@ -72,31 +69,25 @@
     .dot { width: 3px; height: 3px; background: currentColor; border-radius: 50%; }
     .status.just-completed svg, .agent.just-completed .agent-check { animation: check-arrive .32s ease-out; }
     .status.just-completed path { stroke-dasharray: 24; animation: draw-check .25s ease-out; }
-    .step-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
-    .step-title { margin: 0; min-width: 0; line-height: var(--line); }
-    .step.in_progress .step-title { font-weight: 600; color: var(--blue); }
-    .step.in_progress .status { border-radius: 8px; background: var(--active); }
+    .step-content { min-width: 0; }
+    .step-head { display: flex; height: var(--line); align-items: center; gap: 8px; }
+    .step-title { font-weight: 600; margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .step-title:focus { overflow-x: auto; text-overflow: clip; scrollbar-width: none; }
+    .step-title:focus-visible, .agents:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+    .step.in_progress .step-title { color: var(--blue); }
+    .step.in_progress .status { height: 24px; margin-top: calc((var(--line) - 24px) / 2); border-radius: 8px; background: var(--active); }
     .step.completed .step-title, .step.skipped .step-title { color: var(--muted); }
     .step-state { margin: 3px 0 0; font-size: 12px; font-weight: 600; }
     .note { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
-    .agents { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; }
-    .agent { display: grid; place-items: center; position: relative; width: 28px; height: 28px; }
+    .agents { display: flex; flex: none; gap: 4px; max-width: 45%; overflow-x: auto; scrollbar-width: none; padding: 2px 3px 2px 0; }
+    .agent { display: grid; flex: none; place-items: center; position: relative; width: 28px; height: 28px; }
     .agent img { display: block; width: 100%; height: 100%; object-fit: contain; }
-    .agent.working::after {
-      content: ""; position: absolute; right: 0; bottom: 1px; width: 7px; height: 7px;
-      border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 1.5px var(--surface);
-      animation: activity 2.4s ease-in-out var(--agent-delay, 0s) infinite;
-    }
     .agent.working > :is(img, .agent-fallback) {
       animation: agent-lift 4.8s ease-in-out var(--agent-delay, 0s) infinite;
     }
     .agent-fallback { display: flex; width: 26px; height: 26px; align-items: center; justify-content: center; border-radius: 50%; background: var(--active); color: var(--blue); font-size: 11px; font-weight: 600; }
-    .progress { height: 3px; width: min(100%, 240px); margin-top: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
-    .progress-fill { position: relative; height: 100%; width: var(--progress, 100%); border-radius: inherit; background: #428dff; overflow: hidden; transition: width .35s ease; }
     .empty { display: flex; min-height: 130px; padding: 22px 20px; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; text-align: center; }
     .app[data-suspended="true"] { --blue: var(--muted); --active: var(--border); }
-    .app[data-suspended="true"] .progress-fill { background: var(--muted); }
-    .progress.indeterminate { display: none; }
     .app[data-suspended="true"] *, .app[data-suspended="true"] *::after { animation: none !important; transition: none !important; }
     @media (max-width: 300px) {
       .app { --gap: 7px; padding-inline: 9px; }
@@ -104,16 +95,12 @@
       .counter { grid-column: 2 / -1; margin-top: 3px; }
     }
     @media (min-width: 540px) {
-      html[data-display-mode="fullscreen"] .app { --row-pad: 11px; --line: 22px; --gap: 12px; padding: 26px 24px; font-size: 14px; }
+      html[data-display-mode="fullscreen"] .app { --row-pad: 11px; --gap: 12px; padding: 26px 24px; font-size: 14px; }
       html[data-display-mode="fullscreen"] h1 { font-size: 20px; }
       html[data-display-mode="fullscreen"] .note { font-size: 13px; }
     }
     @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
     @keyframes turn { to { transform: rotate(360deg); } }
-    @keyframes activity {
-      0%, 100% { transform: scale(.8); opacity: .7; }
-      50% { transform: scale(1.05); opacity: 1; }
-    }
     @keyframes agent-lift {
       0%, 65%, 100% { transform: translateY(0); }
       82% { transform: translateY(-1.5px); }
@@ -131,7 +118,6 @@
       <span id="counter" class="counter" aria-live="polite"></span>
       <span id="execution" class="execution" role="status" hidden></span>
       <span class="execution sync-warning" role="status">Нет связи. Показан последний полученный план.</span>
-      <div id="overall" class="overall" aria-hidden="true"><div id="overallFill" class="overall-fill"></div></div>
     </header>
     <section id="steps" class="steps" aria-label="Шаги плана" hidden></section>
     <div id="empty" class="empty" role="status">Загружаю план…</div>
@@ -202,11 +188,12 @@
       const content = el('div', 'step-content');
       const head = el('div', 'step-head');
       const title = el('p', 'step-title');
+      title.tabIndex = 0;
       const state = el('p', 'step-state');
       marker.setAttribute('role', 'img');
       head.append(title); content.append(head, state); node.append(marker, content);
       return { node, marker, content, head, title, state, status: null, titleText: null,
-        note: null, noteText: null, agents: null, agentItems: new Map(), progress: null, progressFill: null };
+        note: null, noteText: null, agents: null, agentItems: new Map() };
     }
     function updateRow(row, step, showAgentIcons) {
       const statuses = ['completed', 'in_progress', 'pending', 'waiting_for_user', 'blocked', 'skipped'];
@@ -226,7 +213,11 @@
         row.status = status;
       }
       const titleText = String(step.title ?? '');
-      if (titleText !== row.titleText) { row.title.textContent = titleText; row.titleText = titleText; }
+      if (titleText !== row.titleText) {
+        row.title.textContent = titleText;
+        row.title.title = titleText;
+        row.titleText = titleText;
+      }
       const noteText = typeof step.note === 'string' ? step.note : '';
       if (noteText !== row.noteText) {
         if (!noteText) { row.note?.remove(); row.note = null; }
@@ -236,21 +227,6 @@
         }
         row.noteText = noteText;
       }
-      if (status === 'in_progress') {
-        if (!row.progress) {
-          row.progress = el('div', 'progress'); row.progressFill = el('div', 'progress-fill');
-          row.progress.append(row.progressFill);
-          row.content.insertBefore(row.progress, row.note);
-          row.progress.setAttribute('role', 'progressbar');
-          row.progress.setAttribute('aria-label', 'Прогресс шага');
-          row.progress.setAttribute('aria-valuemin', '0'); row.progress.setAttribute('aria-valuemax', '100');
-        }
-        const measured = typeof step.progress === 'number' && Number.isFinite(step.progress);
-        row.progress.classList.toggle('indeterminate', !measured);
-        row.progressFill.style.setProperty('--progress', measured ? `${Math.max(0, Math.min(100, step.progress))}%` : '100%');
-        if (measured) row.progress.setAttribute('aria-valuenow', String(Math.max(0, Math.min(100, step.progress))));
-        else row.progress.removeAttribute('aria-valuenow');
-      } else { row.progress?.remove(); row.progress = null; row.progressFill = null; }
       const agents = showAgentIcons && Array.isArray(step.agents) ? step.agents : [];
       updateAgents(row, agents);
     }
@@ -261,6 +237,7 @@
       }
       if (!row.agents) {
         row.agents = el('div', 'agents');
+        row.agents.tabIndex = 0;
         row.agents.setAttribute('aria-label', 'Субагенты');
         row.head.append(row.agents);
       }
@@ -356,7 +333,6 @@
         $('counter').textContent = `${finished} из ${total}`;
         $('counter').setAttribute('aria-label', `Завершено ${finished} из ${total} шагов`);
         $('app').dataset.planId = plan.id; $('app').dataset.revision = String(plan.revision);
-        $('overallFill').style.width = total > 0 ? `${100 * finished / total}%` : '0%';
         const execution = plan.status === 'active' ? (plan.goal?.status ?? 'active') : plan.status;
         const label = executionLabels.get(execution);
         $('app').dataset.executionStatus = execution;

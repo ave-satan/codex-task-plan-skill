@@ -29,12 +29,12 @@ try {
     steps: expected.map(id => `Проверить категорию ${id}`) });
   for (let i = 0; i < expected.length; i++) {
     plan = await call("update_task_plan_step", { plan_id: plan.id,
-      step_id: `step-${i + 1}`, status: "in_progress", progress: 35,
+      step_id: `step-${i + 1}`, status: "in_progress",
       agents: [{ name: `synthetic-${i}`, category: expected[i] }] });
     assert.deepEqual(plan.steps[i].agents, [{ name: `synthetic-${i}`, category: expected[i] }]);
   }
   plan = await call("update_task_plan_step", { plan_id: plan.id, step_id: "step-1",
-    status: "in_progress", progress: 62, note: "Тест сохранения категории" });
+    status: "in_progress", note: "Тест сохранения категории" });
   assert.deepEqual(plan.steps[0].agents, [{ name: "synthetic-0", category: "research" }]);
   const before = structuredClone(plan);
   const rejected = await callWithSnapshot(client, { name: "update_task_plan_step", arguments: {
@@ -66,7 +66,7 @@ try {
   const denied = await client.callTool({name:"update_task_plan_step",arguments:{plan_id:guard.id,step_id:"step-2",status:"in_progress",agents:[{name:"done",status:"completed"}]}});
   assert.equal(denied.isError,true);
 
-  // Linked steps keep agent categories while deriving their own progress.
+  // Linked steps keep agent categories while deriving their status from subplans.
   const child = await call("create_task_plan", { title: "Child", steps: ["A", "B"],
     parent_plan_id: plan.id, parent_step_id: "step-2" });
   const parent = await call("update_task_plan_step", { plan_id: plan.id, step_id: "step-2",

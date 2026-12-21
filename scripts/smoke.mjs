@@ -47,6 +47,7 @@ try {
 
   const showTool = listed.tools.find(tool => tool.name === "open_task_plan_panel");
   const updateTool = listed.tools.find((tool) => tool.name === "update_task_plan_step");
+  if (updateTool?.inputSchema?.properties?.progress) throw new Error("Unexpected step percentage input");
   if (!updateTool?.inputSchema?.properties?.parallel_activity) {
     throw new Error("parallel_activity is missing from the step update schema");
   }
@@ -55,6 +56,7 @@ try {
   const resource = await client.readResource({ uri });
   const html = resource.contents[0];
   if (html?.mimeType !== "text/html;profile=mcp-app") throw new Error("Unexpected UI MIME type");
+  if (html.text.includes("progress-fill") || html.text.includes("row.progress")) throw new Error("Step progress bar still rendered");
   for (const marker of ["get_chat_task_plan", "waiting_for_user", "prefers-reduced-motion"]) {
     if (!html.text?.includes(marker)) throw new Error(`Panel marker missing: ${marker}`);
   }
@@ -73,7 +75,6 @@ try {
       plan_id: planId,
       step_id: "step-1",
       status: "in_progress",
-      progress: 35,
       agents: [{ name: "research" }, { name: "ui_check" }],
     },
   });
@@ -86,7 +87,6 @@ try {
       plan_id: planId,
       step_id: "step-2",
       status: "in_progress",
-      progress: 20,
       agents: [{ name: "tests" }],
     },
   });
@@ -101,11 +101,11 @@ try {
   const guardedId = guardedCreated.structuredContent?.plan_id;
   await callWithSnapshot(client, {
     name: "update_task_plan_step",
-    arguments: { plan_id: guardedId, step_id: "step-1", status: "in_progress", progress: 10 },
+    arguments: { plan_id: guardedId, step_id: "step-1", status: "in_progress" },
   });
   const rejectedPlainParallel = await callWithSnapshot(client, {
     name: "update_task_plan_step",
-    arguments: { plan_id: guardedId, step_id: "step-2", status: "in_progress", progress: 10 },
+    arguments: { plan_id: guardedId, step_id: "step-2", status: "in_progress" },
   });
   if (!rejectedPlainParallel.isError) {
     throw new Error("Two ordinary main-agent steps were allowed in progress");
@@ -116,7 +116,6 @@ try {
       plan_id: guardedId,
       step_id: "step-3",
       status: "in_progress",
-      progress: 25,
       parallel_activity: "Tests are running in background",
     },
   });
@@ -245,7 +244,7 @@ try {
     arguments: { plan_id: parentId },
   });
   let linkedStep = parent.structuredContent?.plan?.steps?.[0];
-  if (linkedStep?.status !== "in_progress" || linkedStep?.progress !== 0 || linkedStep?.childPlans?.length !== 2) {
+  if (linkedStep?.status !== "in_progress" || linkedStep?.childPlans?.length !== 2) {
     throw new Error("Parallel subplans were not linked to the parent step");
   }
 
@@ -261,15 +260,15 @@ try {
   });
   await callWithSnapshot(client, {
     name: "update_task_plan_step",
-    arguments: { plan_id: childBId, step_id: "step-2", status: "in_progress", progress: 50 },
+    arguments: { plan_id: childBId, step_id: "step-2", status: "in_progress" },
   });
   parent = await callWithSnapshot(client, {
     name: "get_task_plan",
     arguments: { plan_id: parentId },
   });
   linkedStep = parent.structuredContent?.plan?.steps?.[0];
-  if (linkedStep?.status !== "in_progress" || linkedStep?.progress !== 88) {
-    throw new Error(`Unexpected aggregate subplan progress: ${linkedStep?.progress}`);
+  if (linkedStep?.status !== "in_progress" || linkedStep.childPlans.some(child => "progress" in child)) {
+    throw new Error("Parent must remain active without child percentages until both subplans finish");
   }
 
   await callWithSnapshot(client, {
@@ -281,7 +280,7 @@ try {
     arguments: { plan_id: parentId },
   });
   linkedStep = parent.structuredContent?.plan?.steps?.[0];
-  if (linkedStep?.status !== "completed" || linkedStep?.progress !== 100) {
+  if (linkedStep?.status !== "completed") {
     throw new Error("Completed subplans did not complete their parent step");
   }
 
@@ -295,7 +294,7 @@ try {
     arguments: { plan_id: parentId },
   });
   linkedStep = parent.structuredContent?.plan?.steps?.[0];
-  if (linkedStep?.status !== "completed" || linkedStep?.progress !== 100) {
+  if (linkedStep?.status !== "completed") {
     throw new Error("Rejected subplan revision changed parent completion");
   }
 

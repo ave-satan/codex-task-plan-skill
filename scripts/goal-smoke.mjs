@@ -34,13 +34,12 @@ try {
   const recovered = await call("get_task_plan", {plan_id: unbound.plan_id, thread_id: thread});
   assert.equal(recovered.plan.goal.state, "waiting");
   const update = (args) => call("update_task_plan_step", {plan_id: unbound.plan_id, step_id: "step-1", status: "in_progress", ...args});
-  assert.equal((await update({})).plan.steps[0].progress, null);
-  assert.equal((await update({progress: 0})).plan.steps[0].progress, 0);
-  assert.equal((await update({progress: 42})).plan.steps[0].progress, 42);
-  assert.equal((await update({note: "Checkpoint"})).plan.steps[0].progress, 42);
-  assert.equal((await update({progress: null})).plan.progress, null);
-  assert.equal((await update({status: "completed"})).plan.steps[0].progress, 100);
-  assert.equal((await update({})).plan.steps[0].progress, null);
+  const started = (await update({})).plan;
+  assert.ok(!("progress" in started));
+  assert.ok(!("progress" in started.steps[0]));
+  assert.equal((await update({note: "Checkpoint"})).plan.steps[0].note, "Checkpoint");
+  assert.equal((await update({status: "completed"})).plan.finished, 1);
+  assert.equal((await update({})).plan.finished, 0);
   const created = await call("create_task_plan", {title: "Goal fixture", steps: ["Work", "Check"], thread_id: thread});
   const plan_id = created.plan_id;
   const get = async () => (await call("get_task_plan", {plan_id})).plan;
@@ -50,7 +49,7 @@ try {
   db.prepare("INSERT INTO thread_goals VALUES(?,?,?,?)").run(thread, "original", "Goal fixture", "active");
   assert.equal((await get()).goal.status, "active");
   assert.equal((await call("get_task_plan", {plan_id})).next_action, null);
-  await call("update_task_plan_step", {plan_id, step_id: "step-1", status: "in_progress", progress: 42});
+  await call("update_task_plan_step", {plan_id, step_id: "step-1", status: "in_progress"});
   const baseline = await get();
   for (const status of ["paused", "active", "blocked", "usage_limited", "budget_limited", "complete"]) {
     db.prepare("UPDATE thread_goals SET status=? WHERE thread_id=?").run(status, thread);
