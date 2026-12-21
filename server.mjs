@@ -19,7 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const categoryIcons = Object.fromEntries(await Promise.all(workCategories.map(async ({ id, label }) => [
   id, { label, src: `data:image/png;base64,${(await readFile(join(root, "assets", "agent-icons", `${id}.png`))).toString("base64")}` },
 ])));
-const panelUri = "ui://codex-task-plan/chat-panel-v13.html";
+const panelUri = "ui://codex-task-plan/chat-panel-v18.html";
 const archiveUri = "ui://codex-task-plan/completed.html";
 const plans = new Map();
 const store = openPlanStore();
@@ -48,8 +48,8 @@ function registerAppTool(server, name, config, handler) {
   }, {
     // A mounted view can collect its own final snapshot during retention.
     finalPlanId: ['get_chat_task_plan', 'ack_task_plan_panel'].includes(name) ? args[0].plan_id : null,
-    stampSnapshot: ['open_task_plan_panel', 'render_task_plan_panel', 'get_chat_task_plan'].includes(name),
-    ...(['ensure_task_plan_panel', 'open_task_plan_panel', 'render_task_plan_panel', 'get_chat_task_plan', 'release_task_plan_panel', 'ack_task_plan_panel', 'get_task_plan_panel_status'].includes(name)
+    stampSnapshot: ['open_task_plan_panel', 'show_current_task_plan', 'render_task_plan_panel', 'get_chat_task_plan'].includes(name),
+    ...(['ensure_task_plan_panel', 'open_task_plan_panel', 'show_current_task_plan', 'render_task_plan_panel', 'get_chat_task_plan', 'release_task_plan_panel', 'ack_task_plan_panel', 'get_task_plan_panel_status'].includes(name)
       ? { scopeThreadId: hostThreadId(args[1]) } : {}),
   }));
 }
@@ -57,8 +57,9 @@ function registerAppTool(server, name, config, handler) {
 const statuses = ["pending", "in_progress", "waiting_for_user", "completed", "blocked", "skipped"];
 const agentSchema = z.object({
   name: z.string().min(1).max(80),
-  status: z.enum(["working", "completed"]).optional().describe("Assignment state, maintained by the main agent. Set completed when this subagent finishes; its icon stays still. Omitted means working for legacy entries."),
-  agent_id: z.string().min(1).max(128).optional().describe("Exact native agent_id returned by spawn_agent for a fresh subagent. Keep it on updates to the same assignment. Omit for a reused worker or when the ID is unknown. A matching Codex hook can complete the icon."),
+  status: z.enum(["working", "completed"]).optional().describe("Initial or manual status. Hook events can update the icon without closing a step."),
+  task_name: z.string().regex(/^\/root\/[a-z0-9_]+$/).max(128).optional().describe("Exact canonical task_name returned by spawn_agent, e.g. /root/probe. Keep it when reusing the agent. Omit for manual tracking."),
+  agent_id: z.string().min(1).max(128).optional().describe("Legacy native agent ID for a fresh agent when no task_name is available."),
   category: z.enum(workCategoryIds).optional().describe(
     "Choose by the current assignment's primary deliverable, not the agent name or a workflow calling all outputs reviews, without an extra model call. Creating alternatives or arbitrating architecture is architecture; gathering evidence is research; critiquing an existing proposal is review. "
     + workCategories.map(({ id, task }) => `${id}: ${task}`).join("; ")
@@ -84,10 +85,14 @@ function planProgress(plan) {
   );
 }
 
-function effectiveAgents(step, stopped) {
-  return step.agents.map(agent => stopped.some(run =>
-    run.step_id === step.id && run.agent_id === agent.agent_id
-  ) ? { ...agent, status: "completed" } : agent);
+function effectiveAgents(step, runs) {
+  if (step.status !== "in_progress" || !runs.length) return step.agents;
+  return step.agents.map(agent => {
+    const run = runs.find(row => row.step_id === step.id && (agent.task_name
+      ? row.task_name === agent.task_name
+      : agent.agent_id && !row.task_name && row.agent_id === agent.agent_id));
+    return run ? { ...agent, status: run.status ?? "completed" } : agent;
+  });
 }
 
 function isMainAgentForegroundStep(step, stopped) {
@@ -100,7 +105,7 @@ function isMainAgentForegroundStep(step, stopped) {
 function assertValidParallelWork(plan, proposedStep) {
   // Several workers may stop together. Always allow reconciliation.
   if (proposedStep.status !== "in_progress") return;
-  const stopped = store.stoppedSubagents(plan.id);
+  const stopped = store.agentStatuses(plan.id);
   if (isMainAgentForegroundStep(proposedStep, stopped) && plan.steps.some(step =>
     step.id !== proposedStep.id && isMainAgentForegroundStep(step, stopped))) {
     throw new Error(
@@ -118,7 +123,7 @@ function snapshot(plan) {
   const finished = plan.steps.filter((step) =>
     step.status === "completed" || step.status === "skipped"
   ).length;
-  const stoppedSubagents = plan.status === "active" ? store.stoppedSubagents(plan.id) : [];
+  const agentStatuses = plan.status === "active" ? store.agentStatuses(plan.id) : [];
   return {
     id: plan.id,
     goal: rootPlan.goalLink ? {
@@ -142,7 +147,7 @@ function snapshot(plan) {
       const { childPlanIds, ...publicStep } = step;
       return {
         ...publicStep,
-        agents: effectiveAgents(step, stoppedSubagents),
+        agents: effectiveAgents(step, agentStatuses),
         childPlans: childPlanIds
           .map((planId) => plans.get(planId))
           .filter(Boolean)
@@ -158,6 +163,7 @@ function snapshot(plan) {
 }
 
 function resultFor(plan, text, extra = {}, stepId = null, compact = false) {
+  if (stepId || plan.status === "cancelled") store.syncAssignments(plans);
   const publicPlan = snapshot(plan);
   const needsGoal = !plan.parentPlanId && plan.status === "active"
     && (!publicPlan.goal || publicPlan.goal.state === "waiting");
@@ -239,7 +245,7 @@ function propagatePlanProgress(plan) {
 const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
 const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.2.3", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.3.0", title: "Task Plan" },
   {
     capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
@@ -474,14 +480,6 @@ registerAppTool(
     const plan = requirePlan(planId);
     const step = plan.steps.find((item) => item.id === stepId);
     if (!step) throw new Error(`Task plan step not found: ${stepId}`);
-    const threadId = planThreadId(plan, plans);
-    if (threadId && (status === "in_progress" || step.childPlanIds.length)) {
-      for (const agent of agents ?? []) {
-        if (agent.agent_id && agent.status !== "completed") {
-          store.bindSubagentRun(threadId, agent.agent_id, planId, stepId);
-        }
-      }
-    }
     if (step.childPlanIds.length) {
       if (parallelActivity !== undefined) {
         throw new Error("parallel_activity is unnecessary for a step driven by linked subplans");
@@ -646,6 +644,17 @@ registerAppTool(server, 'open_task_plan_panel', {
   if (!threadId || !store.consumePanelOpen(panelScope(threadId), token)) throw new Error('Call ensure_task_plan_panel first; no new panel is needed or the opening token expired.');
   return chatPanelResult(extra);
 });
+registerAppTool(server, 'show_current_task_plan', {
+  title: 'Показать план этого чата',
+  description: 'Open a fresh live inline view of the current chat’s existing plan only when the user explicitly asks to show it. No token is needed. The chat comes from Codex metadata. This does not create, revise, or replace a plan.',
+  inputSchema: z.strictObject({}), annotations: panelReadAnnotations,
+  _meta: { ui: { resourceUri: panelUri, visibility: ['model', 'app'] }, 'openai/outputTemplate': panelUri,
+    'openai/ui': { preferredModelDisplayMode: 'inline' } },
+}, async (_args, extra) => {
+  const result = chatPanelResult(extra);
+  result.structuredContent.explicit_view = true;
+  return result;
+});
 registerAppTool(server, 'render_task_plan_panel', {
   title: 'План этого чата', description: 'Conversation menu entrypoint for Task Plan. Models use open_task_plan_panel instead.',
   inputSchema: {}, annotations: panelReadAnnotations,
@@ -751,7 +760,7 @@ registerAppResource(server, 'Task Plan — completed', archiveUri,
         'openai/ui': { availableDisplayModes: ['inline'], preferredDisplayMode: 'inline' }, 'openai/widgetMinFrameHeight': 0 } }],
   }));
 // Keep the previous resource resolvable for live cards saved in chat history.
-for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v12.html', 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
+for (const uri of [panelUri, 'ui://codex-task-plan/chat-panel-v17.html', 'ui://codex-task-plan/chat-panel-v16.html', 'ui://codex-task-plan/chat-panel-v15.html', 'ui://codex-task-plan/chat-panel-v14.html', 'ui://codex-task-plan/chat-panel-v13.html', 'ui://codex-task-plan/chat-panel-v12.html', 'ui://codex-task-plan/chat-panel-v11.html', 'ui://codex-task-plan/chat-panel-v10.html', 'ui://codex-task-plan/chat-panel-v9.html']) {
   registerAppResource(server, 'Task Plan — current chat', uri,
     { description: 'Live Task Plan panel scoped to its host conversation.' }, async () => ({ contents: [{ uri, mimeType: RESOURCE_MIME_TYPE,
       text: await panelHtml(), _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },

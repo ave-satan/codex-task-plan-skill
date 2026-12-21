@@ -1,0 +1,6 @@
+interface:
+  display_name: "tp · Task Plan"
+  short_description: "Показать текущий план в конце этого чата"
+  default_prompt: "Покажи текущий план этого чата новой карточкой в конце переписки."
+policy:
+  allow_implicit_invocation: false

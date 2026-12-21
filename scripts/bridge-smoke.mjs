@@ -6,10 +6,10 @@ import vm from 'node:vm';
 const source = (await readFile(new URL('../panel-bridge.js', import.meta.url), 'utf8'))
   .replace('__TASK_PLAN_ARCHIVE__', 'false').replace('__PANEL_APP_CLASS__', 'FixtureApp');
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-async function mount(mode, delayed = false) {
+async function mount(mode, delayed = false, initial = {}) {
   const thread = randomUUID(), id = randomUUID();
   let current = { panel: true, thread_id: thread, plan: { id, revision: 1, status: 'active', steps: [] },
-    storeVersion: { generation: randomUUID(), revision: 1 } };
+    storeVersion: { generation: randomUUID(), revision: 1 }, ...initial };
   const calls = [], states = [], timers = new Map(), events = new Map();
   let app, timerId = 0, closed = 0;
   class FixtureApp {
@@ -94,4 +94,21 @@ for (const mode of ['inline', 'fullscreen']) {
     assert.ok(view.calls.some(c => c.name === 'size' && c.size.height === 1));
   } else assert.equal(view.closed, 1, 'Cancellation still closes an active tab');
 }
-console.log('Bridge lifecycle: completed inline and tab snapshots persist; cancellation still retires live views.');
+const explicit = await mount('inline', false, { explicit_view: true });
+assert.ok(explicit.calls.some(call => call.name === 'get_chat_task_plan'), 'An explicit card refreshes its plan');
+const explicitRead = explicit.calls.find(call => call.name === 'get_chat_task_plan');
+assert.equal(explicitRead.arguments.plan_id, explicit.opening.plan.id);
+assert.ok(!Object.hasOwn(explicitRead.arguments, 'instance_id'), 'The explicit card does not claim a panel lease');
+explicit.setPlan({ ...explicit.opening.plan, revision: 2 });
+await explicit.tick();
+assert.equal(explicit.states.at(-1).plan.revision, 2, 'An explicit card shows updates');
+await explicit.app.onteardown();
+assert.ok(!explicit.calls.some(call => call.name === 'ack_task_plan_panel' || call.name === 'release_task_plan_panel'));
+
+for (const state of [{}, { thread_id: null, message: 'Не удалось определить текущий чат' }]) {
+  const empty = await mount('inline', false, { explicit_view: true, plan: null, ...state });
+  assert.equal(empty.states.at(-1).plan, null);
+  assert.notEqual(empty.states.at(-1).retired, true);
+  assert.ok(!empty.calls.some(call => call.name === 'get_chat_task_plan'), 'An empty explicit card does not claim another plan later');
+}
+console.log('Bridge lifecycle: explicit cards update without leases; completed inline and tab snapshots persist; cancellation still retires live views.');

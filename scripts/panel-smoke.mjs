@@ -37,6 +37,12 @@ try {
   assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'thread' }]);
   assert.equal(entry._meta['openai/ui'].preferredModelDisplayMode, 'fullscreen');
   assert.deepEqual(entry._meta.ui.visibility, ['app']);
+  const explicitView = tools.find(tool => tool.name === 'show_current_task_plan');
+  assert.equal(explicitView._meta.ui.resourceUri, entry._meta.ui.resourceUri);
+  assert.equal(explicitView._meta['openai/ui'].preferredModelDisplayMode, 'inline');
+  assert.equal(explicitView._meta['openai/ui'].entrypoints, undefined);
+  assert.deepEqual(explicitView.inputSchema.properties ?? {}, {});
+  assert.equal(explicitView.annotations.readOnlyHint, true);
   const opener = tools.find(tool => tool.name === 'open_task_plan_panel');
   assert.equal(opener._meta['openai/ui'].preferredModelDisplayMode, 'inline', 'Automatic rendering stays in the conversation');
   assert.equal(opener._meta['openai/ui'].entrypoints, undefined, 'Manual tab entrypoint stays separate');
@@ -66,6 +72,27 @@ try {
   assert.equal(reusedOpen.structuredContent.active, true);
   assert.equal(reusedOpen.structuredContent.should_open, false);
   assert.equal(reusedOpen._meta?.ui?.resourceUri, undefined);
+  for (let i = 0; i < 2; i++) {
+    const shown = await call('show_current_task_plan');
+    assert.equal(shown.explicit_view, true);
+    assert.equal(shown.plan.id, a.plan_id);
+    assert.equal(shown.plan.revision, a.plan.revision);
+    assert.equal(shown.thread_id, chatA);
+    assert.ok(shown.storeVersion);
+  }
+  assert.equal((await call('get_task_plan_panel_status')).instance_id, instance);
+  assert.equal((await call('show_current_task_plan', {}, chatB)).plan.id, b.plan_id);
+  assert.equal((await raw('show_current_task_plan', { thread_id: chatB })).isError, true);
+  const emptyView = await call('show_current_task_plan', {}, emptyChat);
+  assert.equal(emptyView.plan, null);
+  assert.equal(emptyView.thread_id, emptyChat);
+  const unboundView = await call('show_current_task_plan', {}, null);
+  assert.equal(unboundView.plan, null);
+  assert.equal(unboundView.thread_id, null);
+  assert.match(unboundView.message, /не передал ID/);
+  const conflicted = await raw('show_current_task_plan', {}, null, client, { threadId: chatA, thread_id: chatB });
+  assert.equal(conflicted.structuredContent.plan, null);
+  assert.equal(conflicted.structuredContent.thread_id, null);
   const duplicate = await call('get_chat_task_plan', { instance_id: randomUUID() });
   assert.equal(duplicate.panel_duplicate, true);
   const tabInstance = randomUUID();
@@ -254,13 +281,15 @@ try {
   cleanupDb.close();
 
   const resource = await client.readResource({ uri: entry._meta.ui.resourceUri });
-  const previousLiveResource = await client.readResource({ uri: 'ui://codex-task-plan/chat-panel-v9.html' });
-  assert.equal(previousLiveResource.contents[0].text, resource.contents[0].text,
-    'Saved live cards must resolve to the corrected renderer');
+  for (const version of ['v9', 'v16', 'v17']) {
+    const previousLiveResource = await client.readResource({ uri: 'ui://codex-task-plan/chat-panel-' + version + '.html' });
+    assert.equal(previousLiveResource.contents[0].text, resource.contents[0].text,
+      'Saved live cards must resolve to the current renderer');
+  }
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.ok(!resource.contents[0].text.includes('/*__PANEL_BRIDGE__*/'));
   assert.ok(!resource.contents[0].text.includes('/*__WORK_CATEGORY_ICONS__*/'));
-  console.log(JSON.stringify({ passed: true, fixture, checks: ['host-derived chat isolation', 'unknown and conflicting chat identities', 'external writer visibility',
+  console.log(JSON.stringify({ passed: true, fixture, checks: ['repeated explicit inline views preserve the primary lease', 'host-derived chat isolation', 'unknown and conflicting chat identities', 'external writer visibility',
     'linked subplans', 'latest-plan selection and expiry', 'legacy ownership and restart persistence', 'chat-scoped receipts',
     'active and concurrent opener reuse', 'instance ownership and release', 'inline by default, tab on click', 'no companion or repeated inline cards'] }, null, 2));
 } finally { await Promise.allSettled([client.close(), writer.close()]); await rm(fixture, { recursive: true, force: true }); }

@@ -11,19 +11,20 @@ changes before acknowledging success, and rolls back failures. Multiple server
 processes share the same store. Plan revisions, hierarchy, goal identity and terminal state survive restarts. Goal storage remains read-only.
 An unreadable/corrupt database is an error, not permission to reset stored plans.
 
-Codex Desktop can run the plugin's bundled lifecycle hooks after the user
-reviews them in Settings → Hooks. The hooks use the same database path as the
-MCP server. For a fresh agent with an explicit native ID, the first
-`SubagentStart` and its matching `SubagentStop` are correlated by chat ID,
-agent ID, and turn ID. The first claimed plan step can display the icon as
-completed. The main agent still owns step transitions and reconciles
-assignments. Follow-up turns, interrupted workers, and missing hook events
-use manual status updates. A stop hook observes the stop attempt. Another
-configured hook can continue the same turn, in which case the main agent
-can rearm the assignment with manual status. Unclaimed observations
-expire after one hour.
-Claimed observations are removed with their plans. The hook stores only
-identifiers, completion and expiry, with no transcript or message content.
+Review SubagentStart, SubagentStop and PostToolUse in Codex hook settings.
+PostToolUse observes spawn_agent and followup_task. It resolves the exact
+task path within the parent thread using read-only metadata in
+CODEX_HOME/state_5.sqlite. Ambiguous or missing matches leave manual tracking
+available. No Engineering Kit installation is required.
+
+Assign the canonical task_name to one active step. The first turn uses
+SubagentStart. Follow-ups reuse the agent and advance the child turn ID on
+SubagentStop. A stop updates the icon only. A different hook can still
+continue the turn. Use a manual status without identifiers for interruptions
+or missing events. Legacy agent_id assignments track the first turn only.
+The store releases bindings on replacement, step closure and cancellation.
+Unclaimed observations and duplicate-call keys expire after one hour.
+Tracking stores identifiers, status and expiry without message contents.
 
 Root plans store a chat ID independently of their goal link. Older roots whose
 chat ID exists only in `goalLink.threadId` remain readable. The conversation panel

@@ -10,6 +10,7 @@ let panelPlanId = null;
 let panelIdentityViolation = false;
 let panelVersion = null;
 let panelOpeningReceived = false;
+let panelExplicitView = false;
 let panelReadInFlight = null;
 let panelReadAbort = null;
 let panelRefreshWanted = false;
@@ -150,11 +151,11 @@ const panelAccept = envelope => {
     panelClear('Не удалось обновить план', thread);
     return;
   }
-  if (!envelope.plan && !panelIsInline() && (panelHasShownPlan || panelPlanId)) {
+  if (!envelope.plan && !panelExplicitView && !panelIsInline() && (panelHasShownPlan || panelPlanId)) {
     void panelRequestClose();
     return;
   }
-  if (!envelope.plan && panelIsInline()) {
+  if (!envelope.plan && !panelExplicitView && panelIsInline()) {
     panelPublish({ ...envelope, thread_id: thread, retired: true });
     // A zero-height document can leave the host at its previous iframe height.
     // Report a positive collapsed size explicitly, after the retired DOM paints.
@@ -170,9 +171,9 @@ const panelAccept = envelope => {
     panelHasShownPlan = true;
   }
   panelPublish({ ...envelope, thread_id: thread });
-  if (envelope.plan?.status === 'completed') {
-    // The mounted view owns its final snapshot. Cleanup and subsequent plans
-    // must not replace it or close its tab; a remount may legitimately be empty.
+  if (envelope.plan?.status === 'completed' || (panelExplicitView && !envelope.plan)) {
+    // The mounted view keeps its final snapshot after cleanup.
+    // An empty explicit card also stays empty when a new plan is created.
     panelFrozen = true;
     clearTimeout(panelTimer);
     panelRefreshWanted = false;
@@ -197,7 +198,8 @@ const panelRefresh = () => {
   panelReadInFlight = Promise.resolve().then(async () => {
     try {
       const result = await panelApp.callServerTool({ name: 'get_chat_task_plan', arguments: {
-        instance_id: panelInstanceId, tab: !panelIsInline(), ...(panelPlanId ? { plan_id: panelPlanId } : {}),
+        ...(panelExplicitView ? {} : { instance_id: panelInstanceId, tab: !panelIsInline() }),
+        ...(panelPlanId ? { plan_id: panelPlanId } : {}),
       } },
         { signal: panelReadAbort.signal, timeout: 8000 });
       if (panelDisposed) return;
@@ -250,7 +252,7 @@ const panelDispose = (close = false) => {
   }
 };
 const panelRelease = () => {
-  if (!panelConnected) return Promise.resolve();
+  if (!panelConnected || panelExplicitView) return Promise.resolve();
   panelReleaseInFlight ??= panelApp.callServerTool({ name: 'release_task_plan_panel', arguments: { instance_id: panelInstanceId } },
     { timeout: 1500 }).catch(() => {});
   return panelReleaseInFlight;
@@ -263,7 +265,7 @@ window.taskPlanPanel = {
     return () => panelListeners.delete(listener);
   },
   rendered(value) {
-    if (panelDisposed || !panelLatest) return;
+    if (panelDisposed || panelExplicitView || !panelLatest) return;
     const plan = panelLatest.plan;
     if (plan && (value.plan_id !== plan.id || value.revision !== plan.revision)) return;
     if (!plan && (value.plan_id != null || value.revision != null)) return;
@@ -299,7 +301,7 @@ try {
   if (window.parent === window) {
     panelClear('Открой панель из чата Codex');
   } else {
-    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.2.3' }, {}, { autoResize: true });
+    panelApp = new __PANEL_APP_CLASS__({ name: 'Task Plan', version: '0.3.0' }, {}, { autoResize: true });
     // Register all host notifications before the initialization handshake.
     panelApp.ontoolresult = result => {
       const envelope = result.structuredContent;
@@ -310,6 +312,13 @@ try {
         if (envelope.plan !== null && !panelUUID(envelope.plan?.id)) return;
         panelOpeningReceived = true;
         panelPlanId = envelope.plan?.id ?? null;
+        panelExplicitView = envelope.explicit_view === true;
+        if (panelExplicitView) {
+          // Explicit cards have their own view of the same plan and never claim its panel lease.
+          panelExpectedThread = panelUUID(envelope.thread_id) ? envelope.thread_id.toLowerCase() : null;
+          panelAccept(envelope);
+          if (!panelExpectedThread || !panelPlanId) panelFrozen = true;
+        }
         if (panelConnected) void panelRefresh();
       } else if (envelope?.panel === true && panelUUID(envelope.thread_id) && envelope.plan?.status === 'completed') {
         panelPublish(envelope);

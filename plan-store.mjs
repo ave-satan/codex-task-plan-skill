@@ -1,3 +1,4 @@
+import { planThreadId } from './chat-panel.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -38,11 +39,82 @@ export function openPlanStore({ busyTimeout = 10_000 } = {}) {
     stopped INTEGER NOT NULL DEFAULT 0, plan_id TEXT, step_id TEXT, expires_at INTEGER NOT NULL,
     PRIMARY KEY(thread_id, agent_id)
   ); CREATE INDEX IF NOT EXISTS subagent_runs_plan ON subagent_runs(plan_id)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS named_runs (
+    thread_id TEXT NOT NULL, task_name TEXT NOT NULL, agent_id TEXT,
+    phase TEXT NOT NULL DEFAULT 'idle', turn_id TEXT,
+    plan_id TEXT, step_id TEXT, expires_at INTEGER NOT NULL,
+    PRIMARY KEY(thread_id, task_name)
+  ); CREATE INDEX IF NOT EXISTS named_runs_plan ON named_runs(plan_id);
+  CREATE TABLE IF NOT EXISTS agent_calls (
+    thread_id TEXT NOT NULL, call_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY(thread_id, call_id)
+  )`);
+  const expiresAt = () => Date.now() + 60 * 60 * 1000;
   const pruneSubagentRuns = () => {
-    db.prepare(`DELETE FROM subagent_runs WHERE (plan_id IS NULL AND expires_at <= ?)
-      OR (plan_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plans WHERE id=subagent_runs.plan_id))`)
-      .run(Date.now());
+    db.prepare('DELETE FROM agent_calls WHERE expires_at <= ?').run(Date.now());
+    for (const table of ['subagent_runs', 'named_runs']) {
+      db.prepare(`DELETE FROM ${table} WHERE (plan_id IS NULL AND expires_at <= ?)
+        OR (plan_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plans WHERE id=${table}.plan_id))`)
+        .run(Date.now());
+    }
   };
+
+  // Reconcile inside the plan transaction. Release old owners before binding
+  // new ones so moving a worker does not carry a previous completion across.
+  function syncAssignments(plans) {
+    pruneSubagentRuns();
+    const assignments = [];
+    for (const plan of plans.values()) {
+      if (plan.status !== 'active') continue;
+      const thread = planThreadId(plan, plans);
+      if (!thread) continue;
+      for (const step of plan.steps) {
+        if (step.status !== 'in_progress') continue;
+        for (const agent of step.agents ?? []) {
+          if (agent.task_name || agent.agent_id) assignments.push({
+            thread, plan: plan.id, step: step.id, task: agent.task_name, id: agent.agent_id,
+          });
+        }
+      }
+    }
+    for (const run of db.prepare('SELECT * FROM named_runs WHERE plan_id IS NOT NULL').all()) {
+      if (plans.has(run.plan_id) && !assignments.some(a => a.thread === run.thread_id
+          && a.plan === run.plan_id && a.step === run.step_id && a.task === run.task_name)) {
+        // Keep the worker identity and turn boundary for a later followup_task.
+        db.prepare(`UPDATE named_runs SET plan_id=NULL, step_id=NULL, phase='idle', expires_at=?
+          WHERE thread_id=? AND task_name=?`).run(expiresAt(), run.thread_id, run.task_name);
+      }
+    }
+    for (const run of db.prepare('SELECT * FROM subagent_runs WHERE plan_id IS NOT NULL').all()) {
+      if (plans.has(run.plan_id) && !assignments.some(a => a.thread === run.thread_id
+          && a.plan === run.plan_id && a.step === run.step_id && !a.task && a.id === run.agent_id)) {
+        db.prepare('DELETE FROM subagent_runs WHERE thread_id=? AND agent_id=?').run(run.thread_id, run.agent_id);
+      }
+    }
+    for (const a of assignments) {
+      if (a.task) {
+        db.prepare(`INSERT INTO named_runs(thread_id,task_name,plan_id,step_id,expires_at) VALUES(?,?,?,?,0)
+          ON CONFLICT(thread_id,task_name) DO UPDATE SET plan_id=excluded.plan_id,step_id=excluded.step_id
+          WHERE named_runs.plan_id IS NULL`).run(a.thread, a.task, a.plan, a.step);
+      } else {
+        db.prepare(`INSERT INTO subagent_runs(thread_id,agent_id,plan_id,step_id,expires_at) VALUES(?,?,?,?,0)
+          ON CONFLICT(thread_id,agent_id) DO UPDATE SET plan_id=excluded.plan_id,step_id=excluded.step_id
+          WHERE subagent_runs.plan_id IS NULL AND expires_at > ?`).run(a.thread, a.id, a.plan, a.step, Date.now());
+      }
+    }
+  }
+
+  function recordHook(update) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      pruneSubagentRuns();
+      if (update()) db.exec("UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   const pruneCompleted = () => {
     const roots = db.prepare(`SELECT id,data FROM plans
       WHERE json_extract(data,'$.parentPlanId') IS NULL
@@ -98,36 +170,59 @@ export function openPlanStore({ busyTimeout = 10_000 } = {}) {
   };
   return {
     panelPresence: chatPresence,
-    bindSubagentRun(threadId, agentId, planId, stepId) {
-      db.prepare(`INSERT INTO subagent_runs(thread_id,agent_id,plan_id,step_id,expires_at) VALUES(?,?,?,?,0)
-        ON CONFLICT(thread_id,agent_id) DO UPDATE SET plan_id=excluded.plan_id,step_id=excluded.step_id
-        WHERE subagent_runs.plan_id IS NULL AND expires_at > ?`).run(threadId, agentId, planId, stepId, Date.now());
+    syncAssignments,
+    agentStatuses(planId) {
+      const legacy = db.prepare('SELECT step_id,agent_id FROM subagent_runs WHERE plan_id=? AND stopped=1').all(planId);
+      const named = db.prepare(`SELECT step_id,task_name,phase FROM named_runs
+        WHERE plan_id=? AND phase IN ('stopped','early_stop','followup')`).all(planId);
+      return legacy.concat(named.map(({ phase, ...run }) =>
+        phase === 'followup' ? { ...run, status: 'working' } : run));
     },
-    stoppedSubagents(planId) {
-      return db.prepare('SELECT step_id,agent_id FROM subagent_runs WHERE plan_id=? AND stopped=1').all(planId);
+    recordAgentTool(threadId, taskName, agentId, tool, callId) {
+      recordHook(() => {
+        const claim = db.prepare('INSERT OR IGNORE INTO agent_calls VALUES(?,?,?)').run(threadId, callId, expiresAt());
+        if (!claim.changes) return false;
+        if (tool === 'followup_task') {
+          const run = db.prepare(`UPDATE named_runs SET
+            phase=CASE WHEN phase='early_stop' THEN 'stopped' ELSE 'followup' END, expires_at=?
+            WHERE thread_id=? AND task_name=? AND agent_id=? RETURNING plan_id`)
+            .get(expiresAt(), threadId, taskName, agentId);
+          return run?.plan_id;
+        }
+        // Start and even Stop can arrive before PostToolUse for a short job.
+        const initial = db.prepare('SELECT turn_id,stopped FROM subagent_runs WHERE thread_id=? AND agent_id=?')
+          .get(threadId, agentId);
+        const run = db.prepare(`INSERT INTO named_runs(thread_id,task_name,agent_id,phase,turn_id,expires_at)
+          VALUES(?,?,?,?,?,?) ON CONFLICT(thread_id,task_name) DO UPDATE SET
+          agent_id=excluded.agent_id, phase=excluded.phase, turn_id=excluded.turn_id, expires_at=excluded.expires_at
+          RETURNING plan_id`).get(threadId, taskName, agentId, initial?.stopped ? 'stopped' : 'spawn',
+            initial?.turn_id ?? null, expiresAt());
+        return run.plan_id;
+      });
     },
     recordSubagentLifecycle(threadId, agentId, turnId, event) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        pruneSubagentRuns();
+      recordHook(() => {
         if (event === 'SubagentStart') {
-          // Keep the initial turn. A later stop for this same worker can refer
-          // to a different assignment after the main agent sends more work.
-          const expiresAt = Date.now() + 60 * 60 * 1000;
           db.prepare(`INSERT INTO subagent_runs(thread_id,agent_id,turn_id,expires_at) VALUES(?,?,?,?)
             ON CONFLICT(thread_id,agent_id) DO UPDATE SET turn_id=excluded.turn_id
-            WHERE subagent_runs.turn_id IS NULL`).run(threadId, agentId, turnId, expiresAt);
+            WHERE subagent_runs.turn_id IS NULL`).run(threadId, agentId, turnId, expiresAt());
+          db.prepare(`UPDATE named_runs SET turn_id=? WHERE thread_id=? AND agent_id=? AND turn_id IS NULL`)
+            .run(turnId, threadId, agentId);
         } else if (event === 'SubagentStop') {
-          const run = db.prepare(`UPDATE subagent_runs SET stopped=1
+          const legacy = db.prepare(`UPDATE subagent_runs SET stopped=1
             WHERE thread_id=? AND agent_id=? AND turn_id=? AND stopped=0 RETURNING plan_id`)
             .get(threadId, agentId, turnId);
-          if (run?.plan_id) db.exec("UPDATE store_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'");
+          // Only the initial child turn gets a Start. Later child UUIDv7s
+          // must advance past the previous turn, even on hook redelivery.
+          const named = db.prepare(`UPDATE named_runs SET
+            phase=CASE WHEN phase='idle' THEN 'idle'
+              WHEN phase='stopped' THEN 'early_stop' ELSE 'stopped' END, turn_id=?
+            WHERE thread_id=? AND agent_id=? AND ((phase='spawn' AND turn_id=?)
+              OR (phase IN ('followup','idle','stopped') AND turn_id < ?)) RETURNING plan_id`)
+            .get(turnId, threadId, agentId, turnId, turnId);
+          return legacy?.plan_id || named?.plan_id;
         }
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      });
     },
     getPanelSettings() {
       const row = db.prepare('SELECT value FROM store_meta WHERE key=?').get('panel_show_agent_icons');

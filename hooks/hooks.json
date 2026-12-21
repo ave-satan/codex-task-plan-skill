@@ -21,6 +21,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(collaboration[.:/]?)?(spawn_agent|followup_task)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --disable-warning=ExperimentalWarning \"$PLUGIN_ROOT/hooks/subagent-lifecycle.mjs\"",
+            "timeout": 3
+          }
+        ]
+      }
     ]
   }
 }
