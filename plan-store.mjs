@@ -2,12 +2,12 @@ import { planThreadId } from './chat-panel.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { codexHome } from './profile.mjs';
 import { randomUUID } from 'node:crypto';
 
 // Outside the versioned plugin cache. Each MCP process shares this database.
 export function openPlanStore({ busyTimeout = 10_000 } = {}) {
-  const path = process.env.TASK_PLAN_DB ?? join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'task-plan', 'plans.sqlite');
+  const path = process.env.TASK_PLAN_DB ?? join(codexHome(), 'task-plan', 'plans.sqlite');
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA busy_timeout=${busyTimeout};`);

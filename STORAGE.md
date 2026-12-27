@@ -1,8 +1,12 @@
 # Storage and compact replies
 
-Plans created by this version persist in `CODEX_HOME/task-plan/plans.sqlite`
-(default `~/.codex/task-plan/plans.sqlite`), outside the plugin cache. `TASK_PLAN_DB`
-can override the database path; tests use an isolated temporary database or `:memory:`.
+The MCP server and hooks use a nonempty `CODEX_HOME` as the profile directory.
+Otherwise they infer it from the installed plugin path
+`<profile>/plugins/cache/<marketplace>/task-plan/<version>`. Other layouts use
+`~/.codex`. Plans persist in `<profile>/task-plan/plans.sqlite` unless
+`TASK_PLAN_DB` specifies another file or `:memory:`. A nonempty `CODEX_SQLITE_HOME`
+overrides the profile directory only for `goals_1.sqlite` and `state_5.sqlite`.
+Existing databases are not moved between profiles.
 No earlier chat history is imported automatically. Plans already lost by an older
 in-memory server cannot be recovered by this change.
 
@@ -14,7 +18,7 @@ An unreadable/corrupt database is an error, not permission to reset stored plans
 Review SubagentStart, SubagentStop and PostToolUse in Codex hook settings.
 PostToolUse observes spawn_agent and followup_task. It resolves the exact
 task path within the parent thread using read-only metadata in
-CODEX_HOME/state_5.sqlite. Ambiguous or missing matches leave manual tracking
+`state_5.sqlite`. Ambiguous or missing matches leave manual tracking
 available. No Engineering Kit installation is required.
 
 Assign the canonical task_name to one active step. The first turn uses

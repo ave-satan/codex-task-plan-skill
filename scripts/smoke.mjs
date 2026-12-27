@@ -384,6 +384,28 @@ try {
   });
   if (!concurrentForeground.isError) throw new Error("Cleared activity still bypassed foreground guard");
 
+  const building = await callWithSnapshot(client, { name: "update_task_plan_step", arguments: {
+    plan_id: clearableId, step_id: "step-2", status: "in_progress", parallel_activity: "Build running" },
+  });
+  if (building.structuredContent?.plan?.steps[1].parallelActivity !== "Build running") {
+    throw new Error("Background build did not start");
+  }
+  const completion = { plan_id: clearableId, step_id: "step-2", status: "completed" };
+  for (const activity of ["Build running", " "]) {
+    const invalid = await client.callTool({ name: "update_task_plan_step", arguments: {
+      ...completion, parallel_activity: activity },
+    });
+    if (!invalid.isError) throw new Error("Completion accepted nonempty background activity");
+  }
+  const finished = await callWithSnapshot(client, { name: "update_task_plan_step", arguments: {
+    ...completion, parallel_activity: "" },
+  });
+  if (finished.isError) throw new Error(JSON.stringify(finished.content));
+  const finishedStep = finished.structuredContent.plan.steps[1];
+  if (finishedStep.status !== "completed" || finishedStep.parallelActivity !== "") {
+    throw new Error("Completion did not clear background activity");
+  }
+
   console.log("Smoke test passed: sequential main-agent guard, honest parallel work, layout, animation, revision, and linked plans are valid.");
 } finally {
   await client.close();

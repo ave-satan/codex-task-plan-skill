@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { homedir } from "node:os";
+import { sqliteHome } from "./profile.mjs";
 import { join } from "node:path";
 
 // Local Codex compatibility adapter. Never creates or writes the host database.
-export function readGoal(threadId, databasePath = join(process.env.CODEX_SQLITE_HOME || process.env.CODEX_HOME || join(homedir(), ".codex"), "goals_1.sqlite")) {
+export function readGoal(threadId, databasePath = join(sqliteHome(), "goals_1.sqlite")) {
   let db;
   try {
     db = new DatabaseSync(databasePath, { readOnly: true });

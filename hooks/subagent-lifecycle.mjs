@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { sqliteHome } from '../profile.mjs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hostThreadId } from '../chat-panel.mjs';
@@ -9,8 +9,7 @@ const isIdentifier = value => typeof value === 'string' && value.length > 0 && v
 
 // PostToolUse returns a path, while lifecycle events identify the child by UUID.
 function resolveAgent(threadId, path) {
-  const home = process.env.CODEX_HOME ?? join(homedir(), '.codex');
-  const db = new DatabaseSync(join(home, 'state_5.sqlite'), { readOnly: true });
+  const db = new DatabaseSync(join(sqliteHome(), 'state_5.sqlite'), { readOnly: true });
   try {
     const query = db.prepare(`SELECT id FROM threads WHERE agent_path=?
       AND json_extract(CASE WHEN json_valid(source) THEN source ELSE '{}' END,

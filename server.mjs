@@ -228,7 +228,7 @@ function propagatePlanStatus(plan) {
 const settingsCapability = { readTool: 'read_task_plan_settings', updateTool: 'update_task_plan_settings' };
 const panelSettingsValues = z.strictObject({ showAgentIcons: z.boolean() });
 const server = new McpServer(
-  { name: "codex-task-plan", version: "0.5.2", title: "Task Plan" },
+  { name: "codex-task-plan", version: "0.5.4", title: "Task Plan" },
   {
     capabilities: { experimental: { 'openai/settings': settingsCapability } },
     instructions: "Only the main agent manages this plugin. Delegated subagents must not call any task-plan tools; they report results to the main agent. Reuse a worker to clarify, correct, or continue its original deliverable, or for a different assignment with the same role. For a new assignment, state its scope and inputs explicitly and treat prior task-specific assumptions as unverified. Otherwise start a fresh subagent for semantically different work, with only relevant context. Keep completed agent icons with status=completed; only working agents count as parallel work. " +
@@ -435,7 +435,7 @@ registerAppTool(
       status: z.enum(statuses),
       note: z.string().max(240).optional(),
       agents: z.array(agentSchema).max(8).optional(),
-      parallel_activity: z.string().max(160).optional().describe("Describe real background work, or pass an empty string to clear it."),
+      parallel_activity: z.string().max(160).optional().describe("For in_progress, describe real background work or pass an empty string to clear it. For completed, omit this field or pass an empty string. Omit it for linked subplans and all other statuses."),
     },
     annotations: {
       readOnlyHint: false,
@@ -480,8 +480,9 @@ registerAppTool(
       }
       return resultFor(plan, `Recalculated ${stepId} from linked subplans.`, {}, stepId, true);
     }
-    if (parallelActivity !== undefined && status !== "in_progress") {
-      throw new Error("parallel_activity may be used only while a step is in progress");
+    if (parallelActivity !== undefined && status !== "in_progress"
+        && !(status === "completed" && parallelActivity === "")) {
+      throw new Error("Use parallel_activity only with in_progress, or pass an empty string with completed");
     }
 
     const proposedStep = {
